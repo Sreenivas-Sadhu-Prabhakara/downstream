@@ -7,9 +7,13 @@ import (
 
 // TextOptions controls how much of a report the command line prints.
 type TextOptions struct {
-	// Verbose prints the corpus row's wording, what the finding leaves open and
-	// what can be done about it under every finding. Without it each finding is
-	// one line, which is the shape an editor or a script already understands.
+	// Verbose prints the evidence, the corpus row's wording, what the finding
+	// leaves open and what can be done about it under every finding, on lines of
+	// their own. Without it every finding is exactly one line, evidence and all,
+	// which is the shape an editor or a script already understands.
+	//
+	// TestBriefOutputIsExactlyOneLinePerFinding holds the second form to that
+	// promise, because it is a promise the landing page makes.
 	Verbose bool
 }
 
@@ -105,9 +109,10 @@ func (r TextReport) Text(opt TextOptions) string {
 		if f.Hidden {
 			mark = "HIDING?"
 		}
-		fmt.Fprintf(&b, "%s:%s: %-7s %-22s %s\n", name, f.Location(), mark, f.ConstructCode, f.Detail)
-		writeEvidence(&b, f.Evidence)
+		fmt.Fprintf(&b, "%s:%s: %-7s %-22s %s%s\n", name, f.Location(), mark, f.ConstructCode,
+			detailFor(opt, f.Detail), inlineEvidence(opt, f.Evidence))
 		if opt.Verbose {
+			writeEvidence(&b, f.Evidence)
 			writeVerbose(&b, f)
 		}
 	}
@@ -117,9 +122,10 @@ func (r TextReport) Text(opt TextOptions) string {
 		b.WriteString("  nothing: no formula in this workbook reads those cells\n")
 	}
 	for _, f := range r.Downstream {
-		fmt.Fprintf(&b, "%s:%s: step %-2d %-22s %s\n", name, f.Location(), f.Depth, f.ConstructCode, f.Detail)
-		writeEvidence(&b, "="+f.Evidence)
+		fmt.Fprintf(&b, "%s:%s: step %-2d %-22s %s%s\n", name, f.Location(), f.Depth, f.ConstructCode,
+			detailFor(opt, f.Detail), inlineEvidence(opt, "="+f.Evidence))
 		if opt.Verbose {
+			writeEvidence(&b, "="+f.Evidence)
 			writeVerbose(&b, f)
 		}
 	}
@@ -133,9 +139,10 @@ func (r TextReport) Text(opt TextOptions) string {
 			"  rule, conditional format or table covers a cell this trace reached\n")
 	}
 	for _, f := range r.Terminals {
-		fmt.Fprintf(&b, "%s:%s: end     %-22s %s\n", name, f.Location(), f.ConstructCode, f.Detail)
-		writeEvidence(&b, f.Evidence)
+		fmt.Fprintf(&b, "%s:%s: end     %-22s %s%s\n", name, f.Location(), f.ConstructCode,
+			detailFor(opt, f.Detail), inlineEvidence(opt, f.Evidence))
 		if opt.Verbose {
+			writeEvidence(&b, f.Evidence)
 			writeVerbose(&b, f)
 		}
 	}
@@ -155,6 +162,30 @@ func (r TextReport) Text(opt TextOptions) string {
 		b.WriteString("  the reader stopped before the end of the workbook's formulas\n")
 	}
 	return b.String()
+}
+
+// detailFor keeps a finding to one line when the verbose form is off. Nothing
+// this app writes into a detail carries a newline, but a detail that came back
+// out of a saved trace is data, and one line per finding is a promise.
+func detailFor(opt TextOptions, detail string) string {
+	if opt.Verbose {
+		return detail
+	}
+	return flatten(detail)
+}
+
+// inlineEvidence puts the evidence on the finding's own line in the brief form,
+// where it would otherwise be lost: the evidence is the part a reader checks
+// against their own file, so it is folded in rather than dropped.
+func inlineEvidence(opt TextOptions, evidence string) string {
+	if opt.Verbose {
+		return ""
+	}
+	text := oneLine(evidence)
+	if text == "" || text == "=" {
+		return ""
+	}
+	return "  | " + text
 }
 
 func writeEvidence(b *strings.Builder, evidence string) {
@@ -178,10 +209,13 @@ func writeVerbose(b *strings.Builder, f TraceFinding) {
 	}
 }
 
+// flatten puts a string on one line, whatever whitespace it arrived with.
+func flatten(s string) string { return strings.Join(strings.Fields(s), " ") }
+
 // oneLine flattens a formula onto one line so a finding is one grep away, and
 // caps it so a thousand-character formula does not take the screen.
 func oneLine(s string) string {
-	s = strings.Join(strings.Fields(s), " ")
+	s = flatten(s)
 	const limit = 160
 	if len([]rune(s)) <= limit {
 		return s

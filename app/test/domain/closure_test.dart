@@ -143,6 +143,20 @@ void main() {
     }
   });
 
+  // Whether a cell is downstream is decided by what reads it, and the readers of
+  // a named cell are found from the selection itself. So a construct this app
+  // will not follow, sitting on a cell that was named, hides nothing — and the
+  // report must not say that cell is not in the answer.
+  test('a decline on a cell of the selection is not hiding anything', () {
+    final report = trace('Inputs!G4');
+    final offset =
+        report.unfollowed.firstWhere((f) => f.constructCode == ConstructCodes.offset);
+    expect(offset.cellRef, 'G4');
+    expect(offset.hidden, isFalse);
+    expect(offset.detail, contains('one of the cells you named'));
+    expect(offset.detail, isNot(contains('this cell is not in the answer')));
+  });
+
   test('a selection nothing reads produces an empty chain, not a verdict', () {
     final report = trace('Summary!D9');
     expect(report.downstream, isEmpty);

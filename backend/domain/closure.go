@@ -121,19 +121,30 @@ func (t TerminalHit) HitAddress() string { return cellName(t.HitRow, t.HitCol) }
 // Unfollowed is one construct the reader declined, with whether it could be
 // hiding part of the answer.
 //
-// The two cases are genuinely different and the difference is computable, which
-// is why the report makes it rather than leaving a reader to work it out:
+// The three cases are genuinely different and the difference is computable,
+// which is why the report makes it rather than leaving a reader to work it out:
 //
 //   - Hidden: the cell carrying the construct is NOT in the answer. If the
 //     reference this app would not follow points at the selection, then that
 //     cell, and everything downstream of it, is missing from the answer
 //     entirely.
-//   - not Hidden: the cell is in the answer already, through some other
-//     reference of its own. The construct cannot have hidden this cell; it can
-//     still leave open what the cell itself reads.
+//   - InSelection: the cell carrying the construct is one of the cells that
+//     were named. It is in the answer because it was asked about, and what
+//     reads it was found by scanning every formula against the selection
+//     itself, so nothing this construct reads can hide a chain. What it leaves
+//     open is what this cell reads, which is upstream and is not what was
+//     asked.
+//   - neither: the cell is in the answer already, through some other reference
+//     of its own. The construct cannot have hidden this cell; it can still
+//     leave open what the cell itself reads.
+//
+// InSelection implies not Hidden. They are separate fields rather than one
+// enumeration because Hidden is the thing every caller branches on and the
+// third case is a refinement of the wording, not of the verdict.
 type Unfollowed struct {
 	Decline
-	Hidden bool
+	Hidden      bool
+	InSelection bool
 }
 
 // Report is one trace: what was asked, what was found, and where the reading
@@ -329,7 +340,11 @@ func TraceDownstream(g Graph, sel Selection, corpus ConstructSet, settings Trace
 	rep.TruncatedAt = maxFindings
 
 	if g.TooLarge {
-		rep.Unfollowed = rankUnfollowed(g.Declines, nil, corpus)
+		// Nothing was read, so nothing is in the answer — not even the cells
+		// that were named, because no formula of theirs was ever looked at.
+		// An empty selection is passed rather than sel so that every decline
+		// ranks as one that could be hiding something, which is the truth here.
+		rep.Unfollowed = rankUnfollowed(g.Declines, Selection{}, nil, corpus)
 		return rep
 	}
 
@@ -444,7 +459,7 @@ func TraceDownstream(g Graph, sel Selection, corpus ConstructSet, settings Trace
 	}
 
 	rep.Terminals = terminalsOn(g, sel, inAnswer, corpus)
-	rep.Unfollowed = rankUnfollowed(g.Declines, inAnswer, corpus)
+	rep.Unfollowed = rankUnfollowed(g.Declines, sel, inAnswer, corpus)
 	return rep
 }
 
@@ -531,27 +546,55 @@ func terminalsOn(g Graph, sel Selection, inAnswer map[cellKey]int, corpus Constr
 	return out
 }
 
+// declineOnSelection reports whether a decline sits on a cell that was named.
+//
+// It is checked against the selection's rectangles rather than against the
+// cells that were indexed, exactly as terminalsOn checks its end points, so a
+// decline on a named cell is recognised whatever the reader made of that cell.
+func declineOnSelection(d Decline, sel Selection) bool {
+	if !d.OnCell() {
+		return false
+	}
+	for _, s := range sel.Refs {
+		if s.Sheet == d.Sheet && s.Contains(d.Row, d.Col) {
+			return true
+		}
+	}
+	return false
+}
+
 // rankUnfollowed turns the reader's declines into the report's first output,
 // with the ones that could be hiding part of the answer first.
+//
+// A decline on a cell of the selection is never hiding anything. Whether a cell
+// is downstream of the selection is decided by what reads it, and wave one
+// finds the readers of a named cell by scanning every formula's references
+// against the selection's rectangles — it never consults the named cell's own
+// formula. So a construct this app will not follow, sitting on a cell that was
+// named, cannot remove anything from the answer. It can only leave open what
+// that cell itself reads, which is upstream of the question.
 //
 // A decline whose corpus row has been switched off produces nothing, exactly as
 // a followed construct's does. That is what makes the corpus load-bearing: a
 // reader who has decided that the workbooks they audit never use OFFSET in a way
 // that matters switches the row off and stops seeing it, and the report says how
 // many rows were in use when it was made.
-func rankUnfollowed(declines []Decline, inAnswer map[cellKey]int, corpus ConstructSet) []Unfollowed {
+func rankUnfollowed(declines []Decline, sel Selection, inAnswer map[cellKey]int, corpus ConstructSet) []Unfollowed {
 	out := make([]Unfollowed, 0, len(declines))
 	for _, d := range declines {
 		if _, ok := corpus.Lookup(d.Code); !ok {
 			continue
 		}
 		hidden := true
-		if d.OnCell() && inAnswer != nil {
+		inSelection := declineOnSelection(d, sel)
+		if inSelection {
+			hidden = false
+		} else if d.OnCell() && inAnswer != nil {
 			if _, inside := inAnswer[cellKey{d.Sheet, d.Row, d.Col}]; inside {
 				hidden = false
 			}
 		}
-		out = append(out, Unfollowed{Decline: d, Hidden: hidden})
+		out = append(out, Unfollowed{Decline: d, Hidden: hidden, InSelection: inSelection})
 	}
 	sort.SliceStable(out, func(i, j int) bool {
 		a, b := out[i], out[j]

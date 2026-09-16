@@ -403,3 +403,121 @@ func TestEverySavedFindingCarriesTheCorpusWordingItWasProducedUnder(t *testing.T
 		}
 	}
 }
+
+// A construct the reader declines, sitting on a cell that was NAMED, is the
+// third case, and it is the one a warning must not be raised for.
+//
+// Whether a cell is downstream of the selection is decided by what reads it,
+// and the readers of a named cell are found by scanning every formula in the
+// workbook against the selection's rectangles. The named cell's own formula is
+// never consulted for that, so a reference this app will not follow, inside a
+// cell that was named, cannot remove anything from the answer. Reporting it as
+// hiding one would say "this cell is not in the answer" about the very cell
+// that was asked about, and would flip the exit status of a build that is
+// simply changing a column with an OFFSET in it.
+func TestADeclineOnACellOfTheSelectionIsNotHiding(t *testing.T) {
+	body := `<row r="1"><c r="A1"><v>1</v></c>` +
+		`<c r="B1"><f>OFFSET($A$1,0,0)</f><v>1</v></c>` +
+		`<c r="C1"><f>B1*2</f><v>2</v></c></row>`
+	g := mustParse(t, buildWorkbook(t, minimalParts(body)), testSettings())
+	corpus := seedCorpus(t)
+	sel, errs := ParseSelection("One!B1", g)
+	if !errs.OK() {
+		t.Fatalf("ParseSelection: %v", errs)
+	}
+	raw := TraceDownstream(g, sel, corpus, testSettings())
+
+	// The OFFSET is still reported — it is still a construct this app would not
+	// follow, and it still leaves open what B1 reads.
+	if len(raw.Unfollowed) != 1 || raw.Unfollowed[0].Code != ConstructOffset {
+		t.Fatalf("the workbook carries one OFFSET; the report holds %d unfollowed: %+v",
+			len(raw.Unfollowed), raw.Unfollowed)
+	}
+	if raw.Unfollowed[0].Hidden {
+		t.Error("One!B1 is the selection, so the OFFSET in it is hiding nothing")
+	}
+	if !raw.Unfollowed[0].InSelection {
+		t.Error("One!B1 is one of the cells that were named")
+	}
+	if raw.HiddenCount() != 0 {
+		t.Errorf("%d construct(s) counted as hiding a chain, want none", raw.HiddenCount())
+	}
+	if !raw.Complete() {
+		t.Error("nothing is missing from this answer, so a script must not be told it is incomplete")
+	}
+
+	// And the reason it is hiding nothing: everything downstream of B1 was
+	// found from the selection itself, OFFSET or no OFFSET.
+	rep := NewTextReport(raw, g, corpus)
+	if got, want := locations(rep.Downstream), []string{"One!C1 " + ConstructCellFormula}; !equalStrings(got, want) {
+		t.Errorf("downstream of One!B1 is %v, want %v", got, want)
+	}
+
+	text := rep.Text(TextOptions{})
+	if strings.Contains(text, "this cell is not in the answer") {
+		t.Errorf("the report says a named cell is not in the answer:\n%s", text)
+	}
+	if !strings.Contains(text, "one of the cells you named") {
+		t.Errorf("the report does not say why this decline is harmless:\n%s", text)
+	}
+	if !strings.Contains(text, "the answer is complete") {
+		t.Errorf("a complete answer does not say so:\n%s", text)
+	}
+}
+
+// The landing page tells a reader they can put this in a build and get one line
+// per finding. That is a promise about the output, so it is a test.
+func TestBriefOutputIsExactlyOneLinePerFinding(t *testing.T) {
+	_, rep := traceSample(t, SampleSelection, testSettings())
+
+	findings := make([]TraceFinding, 0,
+		len(rep.Unfollowed)+len(rep.Downstream)+len(rep.Terminals))
+	findings = append(findings, rep.Unfollowed...)
+	findings = append(findings, rep.Downstream...)
+	findings = append(findings, rep.Terminals...)
+	if len(findings) == 0 {
+		t.Fatal("the sample trace produced no findings to count")
+	}
+
+	brief := rep.Text(TextOptions{})
+	lines := strings.Split(strings.TrimRight(brief, "\n"), "\n")
+	prefix := rep.WorkbookName + ":"
+
+	// The workbook name starts every finding's line, and two others: the line
+	// that says what was asked, and the line that counts what was found.
+	named := 0
+	for _, line := range lines {
+		if strings.HasPrefix(line, "        ") {
+			t.Errorf("the brief report carries a line under a finding: %q", line)
+		}
+		if strings.HasPrefix(line, prefix) {
+			named++
+		}
+	}
+	if want := len(findings) + 2; named != want {
+		t.Errorf("%d lines carry the workbook name, want %d: %d findings plus the question and the count",
+			named, want, len(findings))
+	}
+	for _, f := range findings {
+		at := prefix + f.Location() + ":"
+		n := 0
+		for _, line := range lines {
+			if strings.HasPrefix(line, at) {
+				n++
+			}
+		}
+		if n < 1 {
+			t.Errorf("finding %d at %s is on no line of the brief report", f.FindingNo, f.Location())
+		}
+	}
+	// The evidence is folded into the line rather than dropped: it is the part
+	// a reader checks against their own file.
+	if !strings.Contains(brief, " | =") {
+		t.Errorf("the brief report carries no evidence:\n%s", brief)
+	}
+
+	// And the default form is the other one, which is why the flag exists.
+	if verbose := rep.Text(TextOptions{Verbose: true}); len(strings.Split(verbose, "\n")) <= len(lines) {
+		t.Error("the verbose report is no longer than the brief one")
+	}
+}

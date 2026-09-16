@@ -178,11 +178,16 @@ func sheetLabel(g Graph, idx int) string {
 // It deliberately does not repeat the construct's title, which is printed beside
 // it anyway. What a reader needs here is the one thing only the trace knows:
 // whether this decline could be hiding part of the answer, or whether the cell
-// carrying it is in the answer already through some reference that was followed.
+// carrying it is in the answer already — either because it was one of the cells
+// named, or through some reference of its own that was followed.
 func defaultDeclineDetail(u Unfollowed) string {
 	switch {
 	case !u.OnCell():
 		return "found in " + u.Part + ", which is not a cell of any sheet"
+	case u.InSelection:
+		return "this cell is one of the cells you named, so it is in the answer " +
+			"whatever this construct reads, and what reads it was found from the " +
+			"selection itself; this construct leaves open only what this cell reads"
 	case u.Hidden:
 		return "this cell is not in the answer, so if what this construct reads " +
 			"points at your selection, this cell and everything downstream of it is missing"

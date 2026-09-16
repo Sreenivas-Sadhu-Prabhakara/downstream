@@ -659,8 +659,8 @@ Report traceDownstream(
     truncated = true;
   }
 
-  final unfollowed = _rankDeclines(
-      <GraphDecline>[...graph.declines, ...extraDeclines], inAnswer, corpus, graph);
+  final unfollowed = _rankDeclines(<GraphDecline>[...graph.declines, ...extraDeclines],
+      selection, inAnswer, corpus, graph);
   final terminals = _terminalsOn(graph, selection, inAnswer, corpus);
   final downstream = _hopsToFindings(graph, kept, corpus);
 
@@ -723,23 +723,46 @@ Report traceDownstream(
   );
 }
 
+/// Ranks the reader's declines, with the ones that could be hiding part of the
+/// answer first, exactly as backend/domain's rankUnfollowed does.
+///
+/// A decline on a cell of the selection is never hiding anything: whether a cell
+/// is downstream is decided by what reads it, and the readers of a named cell
+/// are found by scanning every formula against the selection's rectangles, never
+/// by looking at the named cell's own formula. Such a decline leaves open only
+/// what that cell itself reads, which is upstream of the question.
 List<TraceFinding> _rankDeclines(
   List<GraphDecline> declines,
+  Selection selection,
   Map<_CellKey, int> inAnswer,
   Map<String, Construct> corpus,
   Graph graph,
 ) {
-  final rows = <({GraphDecline decline, bool hidden})>[];
+  bool onSelection(GraphDecline d) {
+    if (!d.onCell) {
+      return false;
+    }
+    for (final s in selection.refs) {
+      if (s.sheet == d.sheet && s.contains(d.row, d.col)) {
+        return true;
+      }
+    }
+    return false;
+  }
+
+  final rows = <({GraphDecline decline, bool hidden, bool inSelection})>[];
   for (final d in declines) {
     final row = corpus[d.code];
     if (row == null || !row.active) {
       continue;
     }
+    final inSelection = onSelection(d);
     var hidden = true;
-    if (d.onCell && inAnswer.containsKey(_CellKey(d.sheet, d.row, d.col))) {
+    if (inSelection ||
+        (d.onCell && inAnswer.containsKey(_CellKey(d.sheet, d.row, d.col)))) {
       hidden = false;
     }
-    rows.add((decline: d, hidden: hidden));
+    rows.add((decline: d, hidden: hidden, inSelection: inSelection));
   }
   rows.sort((a, b) {
     if (a.hidden != b.hidden) {
@@ -768,7 +791,7 @@ List<TraceFinding> _rankDeclines(
     final row = corpus[r.decline.code]!;
     final detail = r.decline.detail.isNotEmpty
         ? r.decline.detail
-        : _defaultDeclineDetail(r.decline, r.hidden);
+        : _defaultDeclineDetail(r.decline, r.hidden, r.inSelection);
     return TraceFinding(
       findingNo: 0,
       kind: FindingKind.unfollowed,
@@ -788,9 +811,14 @@ List<TraceFinding> _rankDeclines(
   }).toList(growable: false);
 }
 
-String _defaultDeclineDetail(GraphDecline d, bool hidden) {
+String _defaultDeclineDetail(GraphDecline d, bool hidden, bool inSelection) {
   if (!d.onCell) {
     return 'found in ${d.part}, which is not a cell of any sheet';
+  }
+  if (inSelection) {
+    return 'this cell is one of the cells you named, so it is in the answer '
+        'whatever this construct reads, and what reads it was found from the '
+        'selection itself; this construct leaves open only what this cell reads';
   }
   if (hidden) {
     return 'this cell is not in the answer, so if what this construct reads '
