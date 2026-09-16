@@ -22,8 +22,9 @@ class HttpApiClient implements ApiClient {
   final String _baseUrl;
   final http.Client _client;
 
-  /// The profile every request is scoped to. A one-shop install runs one, but
-  /// it is always sent, because every query on the other side filters on it.
+  /// The profile every request is scoped to. A one-machine install runs one,
+  /// but it is always sent, because every query on the other side filters on
+  /// it.
   final int profileId;
 
   static String _stripTrailingSlash(String s) =>
@@ -40,41 +41,45 @@ class HttpApiClient implements ApiClient {
       ).replace(queryParameters: query == null || query.isEmpty ? null : query);
 
   @override
-  Future<List<Rate>> listRates({bool includeRetired = false}) async {
+  bool get canOpenAWorkbook => false;
+
+  @override
+  Future<List<Construct>> listConstructs({bool includeInactive = false}) async {
     final body = await _send(
       () => _client.get(
-        _uri('/api/rates', includeRetired ? {'includeRetired': 'true'} : null),
+        _uri('/api/constructs',
+            includeInactive ? {'includeInactive': 'true'} : null),
         headers: _headers,
       ),
     );
-    final rates = body['rates'] as List<dynamic>? ?? <dynamic>[];
-    return rates
-        .map((r) => Rate.fromJson(r as Map<String, dynamic>))
+    final rows = body['constructs'] as List<dynamic>? ?? <dynamic>[];
+    return rows
+        .map((r) => Construct.fromJson(r as Map<String, dynamic>))
         .toList(growable: false);
   }
 
   @override
-  Future<Rate> updateRate(String code, RateUpdate update) async {
+  Future<Construct> updateConstruct(String code, ConstructUpdate update) async {
     final body = await _send(
       () => _client.put(
-        _uri('/api/rates/${Uri.encodeComponent(code)}'),
+        _uri('/api/constructs/${Uri.encodeComponent(code)}'),
         headers: _headers,
         body: jsonEncode(update.toJson()),
       ),
     );
-    return Rate.fromJson(body);
+    return Construct.fromJson(body);
   }
 
   @override
-  Future<Rate> setRateActive(String code, {required bool active}) async {
+  Future<Construct> setConstructActive(String code, {required bool active}) async {
     final body = await _send(
       () => _client.put(
-        _uri('/api/rates/${Uri.encodeComponent(code)}/active'),
+        _uri('/api/constructs/${Uri.encodeComponent(code)}/active'),
         headers: _headers,
         body: jsonEncode(<String, dynamic>{'active': active}),
       ),
     );
-    return Rate.fromJson(body);
+    return Construct.fromJson(body);
   }
 
   @override
@@ -82,8 +87,8 @@ class HttpApiClient implements ApiClient {
     final body = await _send(
       () => _client.get(_uri('/api/settings'), headers: _headers),
     );
-    final settings = body['settings'] as List<dynamic>? ?? <dynamic>[];
-    return settings
+    final rows = body['settings'] as List<dynamic>? ?? <dynamic>[];
+    return rows
         .map((s) => Setting.fromJson(s as Map<String, dynamic>))
         .toList(growable: false);
   }
@@ -101,55 +106,61 @@ class HttpApiClient implements ApiClient {
   }
 
   @override
-  Future<Quote> estimate({
-    required String jobDate,
-    required List<LineDraft> lines,
-  }) async {
-    final body = await _send(
-      () => _client.post(
-        _uri('/api/quotes/estimate'),
-        headers: _headers,
-        body: jsonEncode(<String, dynamic>{
-          'jobDate': jobDate,
-          'lines': lines.map((l) => l.toJson()).toList(),
-        }),
-      ),
-    );
-    return Quote.fromJson(body);
-  }
-
-  @override
-  Future<List<Job>> listJobs({int limit = 0}) async {
+  Future<List<Trace>> listTraces({int limit = 0}) async {
     final body = await _send(
       () => _client.get(
-        _uri('/api/jobs', limit > 0 ? {'limit': '$limit'} : null),
+        _uri('/api/traces', limit > 0 ? {'limit': '$limit'} : null),
         headers: _headers,
       ),
     );
-    final jobs = body['jobs'] as List<dynamic>? ?? <dynamic>[];
-    return jobs
-        .map((j) => Job.fromJson(j as Map<String, dynamic>))
+    final rows = body['traces'] as List<dynamic>? ?? <dynamic>[];
+    return rows
+        .map((t) => Trace.fromJson(t as Map<String, dynamic>))
         .toList(growable: false);
   }
 
   @override
-  Future<Job> getJob(int id) async {
+  Future<Trace> getTrace(int id) async {
     final body = await _send(
-      () => _client.get(_uri('/api/jobs/$id'), headers: _headers),
+      () => _client.get(_uri('/api/traces/$id'), headers: _headers),
     );
-    return Job.fromJson(body);
+    return Trace.fromJson(body);
   }
 
   @override
-  Future<Job> createJob(JobDraft draft) async {
+  Future<Report> retrace(int traceId, String selection) async {
     final body = await _send(
       () => _client.post(
-        _uri('/api/jobs'),
+        _uri('/api/traces/$traceId/retrace'),
         headers: _headers,
-        body: jsonEncode(draft.toJson()),
+        body: jsonEncode(<String, dynamic>{'selection': selection}),
       ),
     );
-    return Job.fromJson(body);
+    return Report.fromJson(body);
+  }
+
+  @override
+  Future<Trace> createTraceFrom({
+    required int fromTraceId,
+    required String reference,
+    required String title,
+    required String selection,
+    required String tracedOn,
+  }) async {
+    final body = await _send(
+      () => _client.post(
+        _uri('/api/traces'),
+        headers: _headers,
+        body: jsonEncode(<String, dynamic>{
+          'fromTraceId': fromTraceId,
+          'reference': reference,
+          'title': title,
+          'selection': selection,
+          'tracedOn': tracedOn,
+        }),
+      ),
+    );
+    return Trace.fromJson(body);
   }
 
   /// Runs one request and returns its decoded object, or throws an
@@ -157,8 +168,8 @@ class HttpApiClient implements ApiClient {
   ///
   /// A transport failure is reported as unreachable rather than as a status,
   /// because the two mean different things to the person looking at the screen:
-  /// one says the shop's figures were refused, the other says the service is
-  /// not running.
+  /// one says the request was refused, the other says the service is not
+  /// running.
   Future<Map<String, dynamic>> _send(
     Future<http.Response> Function() request,
   ) async {
@@ -167,11 +178,11 @@ class HttpApiClient implements ApiClient {
       response = await request();
     } on http.ClientException catch (e) {
       throw ApiException.unreachable(
-        'The pricing service did not answer: ${e.message}',
+        'The service did not answer: ${e.message}',
       );
     } on FormatException catch (e) {
       throw ApiException.unreachable(
-        'The pricing service address is not usable: ${e.message}',
+        'The service address is not usable: ${e.message}',
       );
     }
 

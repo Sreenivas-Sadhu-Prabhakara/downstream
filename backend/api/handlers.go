@@ -170,14 +170,9 @@ type traced struct {
 // workbook and answers the question. It writes the response itself on any
 // failure and reports whether the caller may carry on.
 func (s *Server) runTrace(w http.ResponseWriter, r *http.Request, pid int64,
-	workbookName, encoded, selection string) (traced, bool) {
+	workbookName string, data []byte, selection string) (traced, bool) {
 
 	name, errs := validateWorkbookName(workbookName)
-	if !errs.OK() {
-		writeFieldErrors(w, http.StatusBadRequest, errs)
-		return traced{}, false
-	}
-	data, errs := decodeWorkbook("workbookBase64", encoded)
 	if !errs.OK() {
 		writeFieldErrors(w, http.StatusBadRequest, errs)
 		return traced{}, false
@@ -244,7 +239,47 @@ func (s *Server) handleTracePreview(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusBadRequest, "body", err.Error())
 		return
 	}
-	run, ok := s.runTrace(w, r, pid, req.WorkbookName, req.WorkbookBase64, req.Selection)
+	data, errs := decodeWorkbook("workbookBase64", req.WorkbookBase64)
+	if !errs.OK() {
+		writeFieldErrors(w, http.StatusBadRequest, errs)
+		return
+	}
+	run, ok := s.runTrace(w, r, pid, req.WorkbookName, data, req.Selection)
+	if !ok {
+		return
+	}
+	writeJSON(w, http.StatusOK, reportToDTO(run.text, run.sheets))
+}
+
+// handleRetrace asks the same question of a workbook that is already saved,
+// with different cells selected, and keeps nothing.
+//
+// It exists because the workbook is already on this machine: the interface has
+// no business sending a copy back to the machine it came from, and asking a
+// reader to find the file again to ask a second question about it would be
+// asking them to do the app's job.
+func (s *Server) handleRetrace(w http.ResponseWriter, r *http.Request) {
+	pid, err := profileID(r)
+	if err != nil {
+		writeError(w, http.StatusBadRequest, "X-Profile-Id", err.Error())
+		return
+	}
+	id, err := strconv.ParseInt(r.PathValue("id"), 10, 64)
+	if err != nil || id <= 0 {
+		writeError(w, http.StatusBadRequest, "id", "the trace id must be a positive whole number")
+		return
+	}
+	var req retraceRequest
+	if err := decodeJSON(w, r, &req); err != nil {
+		writeError(w, http.StatusBadRequest, "body", err.Error())
+		return
+	}
+	source, err := s.store.GetTrace(r.Context(), pid, id)
+	if err != nil {
+		s.writeStoreError(w, r, "GetTrace", err)
+		return
+	}
+	run, ok := s.runTrace(w, r, pid, source.WorkbookName, source.Workbook, req.Selection)
 	if !ok {
 		return
 	}
@@ -311,16 +346,39 @@ func (s *Server) handleCreateTrace(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusBadRequest, "tracedOn", dateErr.Error())
 		return
 	}
-	data, errs := decodeWorkbook("workbookBase64", req.WorkbookBase64)
-	if !errs.OK() {
-		writeFieldErrors(w, http.StatusBadRequest, errs)
+	// Two ways in, and exactly one of them per request.
+	var (
+		data         []byte
+		workbookName = strings.TrimSpace(req.WorkbookName)
+	)
+	switch {
+	case req.FromTraceID > 0 && strings.TrimSpace(req.WorkbookBase64) != "":
+		writeError(w, http.StatusBadRequest, "fromTraceId",
+			"send a workbook or name a saved trace to take one from, not both")
 		return
+	case req.FromTraceID > 0:
+		source, srcErr := s.store.GetTrace(r.Context(), pid, req.FromTraceID)
+		if srcErr != nil {
+			s.writeStoreError(w, r, "GetTrace", srcErr)
+			return
+		}
+		data = source.Workbook
+		if workbookName == "" {
+			workbookName = source.WorkbookName
+		}
+	default:
+		var errs domain.FieldErrors
+		data, errs = decodeWorkbook("workbookBase64", req.WorkbookBase64)
+		if !errs.OK() {
+			writeFieldErrors(w, http.StatusBadRequest, errs)
+			return
+		}
 	}
 
 	in := domain.TraceInput{
 		Reference:     strings.TrimSpace(req.Reference),
 		Title:         strings.TrimSpace(req.Title),
-		WorkbookName:  strings.TrimSpace(req.WorkbookName),
+		WorkbookName:  workbookName,
 		TracedOn:      tracedOn,
 		SelectionText: strings.TrimSpace(req.Selection),
 		Workbook:      data,
@@ -330,7 +388,7 @@ func (s *Server) handleCreateTrace(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	run, ok := s.runTrace(w, r, pid, req.WorkbookName, req.WorkbookBase64, req.Selection)
+	run, ok := s.runTrace(w, r, pid, workbookName, data, req.Selection)
 	if !ok {
 		return
 	}

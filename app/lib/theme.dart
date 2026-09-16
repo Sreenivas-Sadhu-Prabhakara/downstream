@@ -25,6 +25,10 @@ class AppPalette {
     required this.ownChipText,
     required this.sampleBannerBackground,
     required this.sampleBannerText,
+    required this.hidingBackground,
+    required this.hidingText,
+    required this.coveredBackground,
+    required this.coveredText,
     required this.adjustedText,
     required this.errorText,
     required this.border,
@@ -46,7 +50,7 @@ class AppPalette {
   final Color defaultChipBackground;
   final Color defaultChipText;
 
-  /// The chip on a value the shopkeeper has written.
+  /// The chip on a value somebody has written.
   final Color ownChipBackground;
   final Color ownChipText;
 
@@ -54,7 +58,19 @@ class AppPalette {
   final Color sampleBannerBackground;
   final Color sampleBannerText;
 
-  /// The note on a line whose billed quantity is not the quantity asked for.
+  /// The marker on a construct that was not followed on a cell which is NOT in
+  /// the answer, so it could be hiding part of the chain. It is the loudest
+  /// thing on the screen on purpose.
+  final Color hidingBackground;
+  final Color hidingText;
+
+  /// The marker on a construct that was not followed on a cell that is in the
+  /// answer already, so it cannot be hiding that cell.
+  final Color coveredBackground;
+  final Color coveredText;
+
+  /// The note on a formula that was derived rather than read, or on a step that
+  /// carries something else that was not followed.
   final Color adjustedText;
   final Color errorText;
 
@@ -65,41 +81,49 @@ class AppPalette {
 /// The light palette.
 const AppPalette lightPalette = AppPalette(
   brightness: Brightness.light,
-  background: Color(0xFFF7F6F3),
+  background: Color(0xFFF4F6F5),
   surface: Color(0xFFFFFFFF),
-  onSurface: Color(0xFF16191D),
-  mutedText: Color(0xFF55606B),
-  primary: Color(0xFF14496F),
+  onSurface: Color(0xFF13201F),
+  mutedText: Color(0xFF4F6360),
+  primary: Color(0xFF0E5C55),
   onPrimary: Color(0xFFFFFFFF),
-  defaultChipBackground: Color(0xFFFBEED0),
-  defaultChipText: Color(0xFF6B4A00),
-  ownChipBackground: Color(0xFFDFEFE4),
-  ownChipText: Color(0xFF18542C),
+  defaultChipBackground: Color(0xFFE7F0EE),
+  defaultChipText: Color(0xFF12504A),
+  ownChipBackground: Color(0xFFE6EBF6),
+  ownChipText: Color(0xFF243C7A),
   sampleBannerBackground: Color(0xFFFBE7D2),
   sampleBannerText: Color(0xFF6E3A05),
+  hidingBackground: Color(0xFFFBE3E3),
+  hidingText: Color(0xFF8C1D1D),
+  coveredBackground: Color(0xFFEFEFEC),
+  coveredText: Color(0xFF4A4A45),
   adjustedText: Color(0xFF7A4600),
   errorText: Color(0xFF9B1C1C),
-  border: Color(0xFF7E868F),
+  border: Color(0xFF75837F),
 );
 
 /// The dark palette. Same names, same roles, independently checked.
 const AppPalette darkPalette = AppPalette(
   brightness: Brightness.dark,
-  background: Color(0xFF13171B),
-  surface: Color(0xFF1C2228),
-  onSurface: Color(0xFFEDF0F3),
-  mutedText: Color(0xFFAFB9C3),
-  primary: Color(0xFF8FBEE8),
-  onPrimary: Color(0xFF0D1319),
-  defaultChipBackground: Color(0xFF3C3116),
-  defaultChipText: Color(0xFFF3D398),
-  ownChipBackground: Color(0xFF16311F),
-  ownChipText: Color(0xFFA2DCB4),
+  background: Color(0xFF101614),
+  surface: Color(0xFF19211F),
+  onSurface: Color(0xFFE9F1EE),
+  mutedText: Color(0xFFA6B6B2),
+  primary: Color(0xFF6FC7BA),
+  onPrimary: Color(0xFF07201D),
+  defaultChipBackground: Color(0xFF13302C),
+  defaultChipText: Color(0xFF8FD8CB),
+  ownChipBackground: Color(0xFF1B2440),
+  ownChipText: Color(0xFFA9BEF0),
   sampleBannerBackground: Color(0xFF3B2A17),
   sampleBannerText: Color(0xFFF5C795),
+  hidingBackground: Color(0xFF3A1B1B),
+  hidingText: Color(0xFFF2A0A0),
+  coveredBackground: Color(0xFF25282A),
+  coveredText: Color(0xFFB9BDBF),
   adjustedText: Color(0xFFF0BE85),
   errorText: Color(0xFFF2A0A0),
-  border: Color(0xFF6B757F),
+  border: Color(0xFF66716E),
 );
 
 /// One foreground/background pairing the theme actually renders, with the WCAG
@@ -150,6 +174,14 @@ List<ContrastPairing> contrastPairings(AppPalette palette) => <ContrastPairing>[
           palette.ownChipBackground, wcagAaBodyText),
       ContrastPairing('sample banner text', palette.sampleBannerText,
           palette.sampleBannerBackground, wcagAaBodyText),
+      ContrastPairing('hiding marker text', palette.hidingText,
+          palette.hidingBackground, wcagAaBodyText),
+      ContrastPairing('covered marker text', palette.coveredText,
+          palette.coveredBackground, wcagAaBodyText),
+      ContrastPairing('hiding marker outline on surface', palette.hidingText,
+          palette.surface, wcagAaLargeTextOrUi),
+      ContrastPairing('covered marker outline on surface', palette.coveredText,
+          palette.surface, wcagAaLargeTextOrUi),
       ContrastPairing('adjusted note on surface', palette.adjustedText,
           palette.surface, wcagAaBodyText),
       ContrastPairing('error text on surface', palette.errorText,
@@ -188,10 +220,11 @@ double _relativeLuminance(Color c) {
 double _channel(double value) =>
     value <= 0.03928 ? value / 12.92 : math.pow((value + 0.055) / 1.055, 2.4).toDouble();
 
-/// The text style for any money or quantity column.
+/// The text style for any column of figures: a step number, a count, a cell
+/// address.
 ///
-/// Tabular figures, so a column of rupee amounts lines up on the decimal point
-/// and a figure cannot be misread because its digits are different widths.
+/// Tabular figures, so a column of numbers lines up and a figure cannot be
+/// misread because its digits are different widths.
 const TextStyle figureStyle = TextStyle(
   fontFeatures: <FontFeature>[FontFeature.tabularFigures()],
   fontWeight: FontWeight.w600,

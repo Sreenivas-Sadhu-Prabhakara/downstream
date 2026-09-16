@@ -534,3 +534,91 @@ func TestListTracesRejectsALimitThatIsNotANumber(t *testing.T) {
 		}
 	}
 }
+
+// The workbook is already on this machine. Asking the same question of it with
+// different cells selected must not mean sending a copy back to the machine it
+// came from.
+func TestRetrace_AsksAgainOfAWorkbookThatIsAlreadySaved(t *testing.T) {
+	h, _ := newServer(t)
+	if rec := do(t, h, http.MethodPost, "/api/traces", createTraceRequest{
+		Reference: "TRACE-0001", Title: "First", WorkbookName: domain.SampleWorkbookName,
+		WorkbookBase64: sampleBase64(), Selection: domain.SampleSelection, TracedOn: "2026-03-02",
+	}); rec.Code != http.StatusCreated {
+		t.Fatalf("save gave %d: %s", rec.Code, rec.Body.String())
+	}
+
+	rec := do(t, h, http.MethodPost, "/api/traces/1/retrace",
+		retraceRequest{Selection: domain.SampleEmptySelection})
+	if rec.Code != http.StatusOK {
+		t.Fatalf("retrace gave %d: %s", rec.Code, rec.Body.String())
+	}
+	var rep reportDTO
+	decode(t, rec, &rep)
+	if rep.Selection != domain.SampleEmptySelection {
+		t.Errorf("the report answers %q, want %q", rep.Selection, domain.SampleEmptySelection)
+	}
+	if len(rep.Downstream) != 0 {
+		t.Errorf("%s has %d formulas downstream of it, want none",
+			domain.SampleEmptySelection, len(rep.Downstream))
+	}
+	if len(rep.Terminals) != 1 {
+		t.Errorf("%s is covered by %d end points, want 1 (the print area)",
+			domain.SampleEmptySelection, len(rep.Terminals))
+	}
+
+	// A selection that does not read is still reported against the field that
+	// carried it.
+	rec = do(t, h, http.MethodPost, "/api/traces/1/retrace", retraceRequest{Selection: "Ledger!A1"})
+	if rec.Code != http.StatusBadRequest {
+		t.Fatalf("a selection naming no sheet gave %d, want 400", rec.Code)
+	}
+	if _, ok := fieldErrors(t, rec)["selection"]; !ok {
+		t.Errorf("the rejection does not name the selection: %s", rec.Body.String())
+	}
+
+	// And a trace that is not there is a 404, not a 500.
+	if rec := do(t, h, http.MethodPost, "/api/traces/999/retrace",
+		retraceRequest{Selection: domain.SampleSelection}); rec.Code != http.StatusNotFound {
+		t.Errorf("retracing a trace that is not there gave %d, want 404", rec.Code)
+	}
+}
+
+func TestCreateTrace_CanTakeItsWorkbookFromATraceAlreadySaved(t *testing.T) {
+	h, _ := newServer(t)
+	if rec := do(t, h, http.MethodPost, "/api/traces", createTraceRequest{
+		Reference: "TRACE-0001", Title: "First", WorkbookName: domain.SampleWorkbookName,
+		WorkbookBase64: sampleBase64(), Selection: domain.SampleSelection, TracedOn: "2026-03-02",
+	}); rec.Code != http.StatusCreated {
+		t.Fatalf("the first save gave %d: %s", rec.Code, rec.Body.String())
+	}
+
+	rec := do(t, h, http.MethodPost, "/api/traces", createTraceRequest{
+		Reference: "TRACE-0002", Title: "Second question, same workbook",
+		FromTraceID: 1, Selection: domain.SampleEmptySelection, TracedOn: "2026-03-03",
+	})
+	if rec.Code != http.StatusCreated {
+		t.Fatalf("status %d, want 201: %s", rec.Code, rec.Body.String())
+	}
+	var saved traceDTO
+	decode(t, rec, &saved)
+	if saved.WorkbookName != domain.SampleWorkbookName {
+		t.Errorf("the second trace calls the workbook %q, want the first one's name", saved.WorkbookName)
+	}
+	if saved.DownstreamCount != 0 {
+		t.Errorf("the second trace found %d downstream, want none", saved.DownstreamCount)
+	}
+
+	// Sending both a workbook and a trace to take one from is refused rather
+	// than one of them being silently preferred.
+	rec = do(t, h, http.MethodPost, "/api/traces", createTraceRequest{
+		Reference: "TRACE-0003", Title: "Both", FromTraceID: 1,
+		WorkbookBase64: sampleBase64(), WorkbookName: domain.SampleWorkbookName,
+		Selection: domain.SampleSelection, TracedOn: "2026-03-03",
+	})
+	if rec.Code != http.StatusBadRequest {
+		t.Fatalf("sending both gave %d, want 400: %s", rec.Code, rec.Body.String())
+	}
+	if _, ok := fieldErrors(t, rec)["fromTraceId"]; !ok {
+		t.Errorf("the rejection does not name the field: %s", rec.Body.String())
+	}
+}

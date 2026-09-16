@@ -267,13 +267,25 @@ type tracePreviewRequest struct {
 }
 
 // createTraceRequest asks for the same thing, and to keep the answer.
+//
+// The workbook can arrive two ways: encoded in the request, which is what a
+// script does, or by naming a trace that is already saved, which is what the
+// interface does — the workbook is already on this machine and sending it back
+// to the machine it came from would be silly.
 type createTraceRequest struct {
 	Reference      string `json:"reference"`
 	Title          string `json:"title"`
 	WorkbookName   string `json:"workbookName"`
 	WorkbookBase64 string `json:"workbookBase64"`
+	FromTraceID    int64  `json:"fromTraceId"`
 	Selection      string `json:"selection"`
 	TracedOn       string `json:"tracedOn"`
+}
+
+// retraceRequest asks the same question of a workbook that is already saved,
+// with different cells selected.
+type retraceRequest struct {
+	Selection string `json:"selection"`
 }
 
 // maxWorkbookBase64Chars is the longest encoded workbook this app accepts. Four

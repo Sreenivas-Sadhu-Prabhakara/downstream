@@ -1,235 +1,309 @@
 import 'dart:io';
 
-import 'package:downstream_app/data/demo_api_client.dart';
+import 'package:downstream_app/data/demo_seed.dart';
+import 'package:downstream_app/data/reference_seed.dart';
+import 'package:downstream_app/domain/closure.dart';
 import 'package:downstream_app/domain/models.dart';
 import 'package:flutter_test/flutter_test.dart';
 
-/// The demo adapter is seeded by hand with the values in db/seed/reference.sql.
-/// Hand-copied values drift. This test reads the SQL and asserts the adapter
-/// carries exactly what the seed carries, so a rate changed in one place and
-/// not the other fails here rather than shipping a demo that prices jobs
-/// differently from the product.
-void main() {
-  final seedFile = File('../db/seed/reference.sql');
-
-  test('the reference seed is where the contract says it is', () {
-    expect(seedFile.existsSync(), isTrue,
-        reason: 'expected ${seedFile.absolute.path} to exist');
-  });
-
-  test('every seeded rate reaches the demo adapter unchanged', () async {
-    final sql = seedFile.readAsStringSync();
-    final seeded = _rowsFor(sql, 'rate_card');
-    expect(seeded, isNotEmpty, reason: 'no rate_card rows found in the seed');
-
-    final rates = <String, Rate>{
-      for (final r in await DemoApiClient().listRates(includeRetired: true))
-        r.code: r,
-    };
-    expect(rates.length, seeded.length,
-        reason: 'the adapter carries a different number of rates than the '
-            'seed does');
-
-    for (final row in seeded) {
-      // profile_id, code, label, unit, rate_paise, min, step, max, source
-      final code = row[1];
-      final rate = rates[code];
-      expect(rate, isNotNull, reason: 'the adapter has no rate $code');
-      expect(rate!.label, row[2]);
-      expect(rate.unit, row[3]);
-      expect(rate.ratePaise, int.parse(row[4]));
-      expect(rate.minQtyMilli, int.parse(row[5]));
-      expect(rate.stepQtyMilli, int.parse(row[6]));
-      expect(rate.maxQtyMilli, int.parse(row[7]));
-      expect(row[8], 'seed',
-          reason: 'a reference row must be inserted as seed provenance');
-      expect(rate.source, Source.seed,
-          reason: 'an untouched seeded rate must read as a shipped default');
-    }
-  });
-
-  test('every seeded setting reaches the demo adapter unchanged', () async {
-    final sql = seedFile.readAsStringSync();
-    final seeded = _rowsFor(sql, 'pricing_setting');
-    expect(seeded, isNotEmpty);
-
-    final settings = <String, Setting>{
-      for (final s in await DemoApiClient().listSettings()) s.key: s,
-    };
-    expect(settings.length, seeded.length);
-
-    for (final row in seeded) {
-      // profile_id, setting_key, label, unit, value_int, source
-      final key = row[1];
-      final setting = settings[key];
-      expect(setting, isNotNull, reason: 'the adapter has no setting $key');
-      expect(setting!.label, row[2]);
-      expect(setting.unit, row[3]);
-      expect(setting.valueInt, int.parse(row[4]));
-      expect(row[5], 'seed');
-      expect(setting.source, Source.seed);
-    }
-  });
-
-  test('every statement in the reference seed is a guarded upsert', () {
-    // Not "every INSERT": every STATEMENT. Filtering the file down to the
-    // statements this test knows how to read means a blanket
-    // `UPDATE rate_card SET rate_paise = 30000 WHERE code = 'labour_hour';`
-    // appended to the seed is never seen at all — and that statement resets a
-    // shopkeeper's own rate on every single start while this test stays green.
-    final sql = _withoutComments(seedFile.readAsStringSync());
-    final statements = sql
-        .split(';')
-        .map((s) => s.trim())
-        .where((s) => s.isNotEmpty)
-        .toList();
-    expect(statements, isNotEmpty);
-
-    for (final statement in statements) {
-      expect(statement.toUpperCase().startsWith('INSERT INTO'), isTrue,
-          reason: 'the reference seed may only contain guarded upserts, and '
-              'this is not one: ${statement.substring(0, statement.length.clamp(0, 90))}');
-    }
-
-    for (final statement in statements) {
-      final table = RegExp(r'INSERT\s+INTO\s+(\w+)').firstMatch(statement)![1]!;
-      expect(statement, contains('ON CONFLICT'),
-          reason: 'an insert into $table with no ON CONFLICT clause would '
-              'fail on the second start');
-      expect(statement, contains('DO UPDATE'),
-          reason: 'DO NOTHING would freeze every user on the first shipped '
-              'default');
-      expect(statement, contains('WHERE $table.source = \'seed\''),
-          reason: 'without the guard on the target table\'s own source, '
-              're-applying the seed would overwrite a figure the shopkeeper '
-              'chose');
-      // Only the SET list, not the guard that follows it: the guard is
-      // required to name source and would otherwise be read as an assignment.
-      final setList = statement.substring(
-        statement.indexOf('DO UPDATE'),
-        statement.lastIndexOf('WHERE'),
-      );
-      expect(RegExp(r'\bsource\s*=').hasMatch(setList), isFalse,
-          reason: 'the DO UPDATE SET list must never assign source');
-    }
-  });
-}
-
-/// [sql] with every `--` comment removed, honouring single-quoted strings.
+/// The parity gate.
 ///
-/// The seed's header comment spells the required statement shape out in SQL,
-/// semicolon and all, so splitting the raw file on `;` produces fragments that
-/// are pure comment — and a filter that drops what does not look like a
-/// statement drops the first real statement along with them.
-String _withoutComments(String sql) {
-  final out = StringBuffer();
-  var inString = false;
-  for (var i = 0; i < sql.length; i++) {
-    final c = sql[i];
-    if (inString) {
-      out.write(c);
-      if (c == "'") {
-        inString = false;
+/// The browser demonstration carries its own copy of the construct corpus, its
+/// own copy of the sample workbook's graph, and its own tracer, because it has
+/// no Go binary behind it. A copy that has drifted from db/seed/ is a page that
+/// says something about a workbook the product does not say, which is the one
+/// thing a demonstration must never do. So this test reads the SQL that ships
+/// and holds the Dart to it, field by field and finding by finding.
+
+/// db/seed, relative to app/, which is where `flutter test` runs.
+File seedFile(String name) => File('../db/seed/$name');
+
+/// Unwraps a single-quoted SQL string starting at [start], returning the value
+/// with doubled quotes collapsed, and the index after the closing quote.
+({String value, int next}) readSqlString(String sql, int start) {
+  final buf = StringBuffer();
+  var i = start + 1;
+  while (i < sql.length) {
+    if (sql[i] == "'") {
+      if (i + 1 < sql.length && sql[i + 1] == "'") {
+        buf.write("'");
+        i += 2;
+        continue;
       }
-      continue;
+      return (value: buf.toString(), next: i + 1);
     }
-    if (c == "'") {
-      inString = true;
-      out.write(c);
-    } else if (c == '-' && i + 1 < sql.length && sql[i + 1] == '-') {
-      final nl = sql.indexOf('\n', i);
-      if (nl < 0) {
-        break;
-      }
-      i = nl - 1;
-    } else {
-      out.write(c);
-    }
+    buf.write(sql[i]);
+    i++;
   }
-  return out.toString();
+  return (value: buf.toString(), next: i);
 }
 
-/// Every VALUES tuple inserted into [table], as a list of raw column values
-/// with the quotes stripped.
-///
-/// The split is quote-aware: a seeded label such as
-/// `Edge finishing, per running foot` carries a comma, and splitting on commas
-/// naively would read it as two columns.
-List<List<String>> _rowsFor(String sql, String table) {
-  final rows = <List<String>>[];
-  final insert = RegExp('INSERT\\s+INTO\\s+$table\\s*\\(');
-  for (final match in insert.allMatches(sql)) {
-    final valuesIndex = sql.indexOf('VALUES', match.end);
-    if (valuesIndex < 0) {
-      continue;
-    }
-    final open = sql.indexOf('(', valuesIndex);
-    if (open < 0) {
-      continue;
-    }
-    rows.add(_splitTuple(_readBalanced(sql, open)));
-  }
-  return rows;
-}
-
-/// The text between the parenthesis at [open] and its match, honouring SQL
-/// single-quoted strings.
-String _readBalanced(String sql, int open) {
-  var depth = 0;
-  var inString = false;
-  for (var i = open; i < sql.length; i++) {
-    final c = sql[i];
-    if (inString) {
-      if (c == "'") {
-        inString = false;
-      }
-      continue;
-    }
-    if (c == "'") {
-      inString = true;
-    } else if (c == '(') {
-      depth++;
-    } else if (c == ')') {
-      depth--;
-      if (depth == 0) {
-        return sql.substring(open + 1, i);
-      }
-    }
-  }
-  return '';
-}
-
-/// Splits one VALUES tuple on its top-level commas and strips the quotes.
-List<String> _splitTuple(String tuple) {
+/// Every single-quoted string in one statement, in order.
+List<String> sqlStrings(String statement) {
   final out = <String>[];
-  final buffer = StringBuffer();
-  var inString = false;
-  var depth = 0;
-  for (var i = 0; i < tuple.length; i++) {
-    final c = tuple[i];
-    if (inString) {
-      if (c == "'") {
-        inString = false;
-      } else {
-        buffer.write(c);
-      }
+  var i = 0;
+  while (i < statement.length) {
+    if (statement[i] == "'") {
+      final read = readSqlString(statement, i);
+      out.add(read.value);
+      i = read.next;
       continue;
     }
-    if (c == "'") {
-      inString = true;
-    } else if (c == '(') {
-      depth++;
-      buffer.write(c);
-    } else if (c == ')') {
-      depth--;
-      buffer.write(c);
-    } else if (c == ',' && depth == 0) {
-      out.add(buffer.toString().trim());
-      buffer.clear();
-    } else {
-      buffer.write(c);
-    }
+    i++;
   }
-  out.add(buffer.toString().trim());
   return out;
+}
+
+/// Splits a seed file into its statements, respecting quoted strings.
+List<String> sqlStatements(String sql) {
+  final out = <String>[];
+  final buf = StringBuffer();
+  var i = 0;
+  while (i < sql.length) {
+    if (sql[i] == "'") {
+      final read = readSqlString(sql, i);
+      buf.write("'${read.value.replaceAll("'", "''")}'");
+      i = read.next;
+      continue;
+    }
+    if (sql[i] == ';') {
+      out.add(buf.toString());
+      buf.clear();
+      i++;
+      continue;
+    }
+    buf.write(sql[i]);
+    i++;
+  }
+  if (buf.toString().trim().isNotEmpty) {
+    out.add(buf.toString());
+  }
+  return out.where((s) => s.trim().isNotEmpty).toList(growable: false);
+}
+
+/// Strips `--` comments that are not inside a string.
+String stripComments(String sql) {
+  final buf = StringBuffer();
+  var i = 0;
+  while (i < sql.length) {
+    if (sql[i] == "'") {
+      final read = readSqlString(sql, i);
+      buf.write("'${read.value.replaceAll("'", "''")}'");
+      i = read.next;
+      continue;
+    }
+    if (sql[i] == '-' && i + 1 < sql.length && sql[i + 1] == '-') {
+      final nl = sql.indexOf('\n', i);
+      i = nl < 0 ? sql.length : nl;
+      continue;
+    }
+    buf.write(sql[i]);
+    i++;
+  }
+  return buf.toString();
+}
+
+void main() {
+  test('db/seed/reference.sql and the Dart corpus carry the same constructs', () {
+    final sql = stripComments(seedFile('reference.sql').readAsStringSync());
+    final fromSql = <String, Construct>{};
+
+    for (final statement in sqlStatements(sql)) {
+      if (!statement.contains('INSERT INTO construct_rule')) {
+        continue;
+      }
+      // VALUES (1, code, title, disposition, tier, leavesOpen, guidance, 'seed')
+      final strings = sqlStrings(statement);
+      expect(strings.length, greaterThanOrEqualTo(6),
+          reason: 'cannot read $statement');
+      final tier = RegExp(r",\s*(\d+),\s*'").firstMatch(statement);
+      expect(tier, isNotNull, reason: 'no tier in $statement');
+      fromSql[strings[0]] = Construct(
+        code: strings[0],
+        title: strings[1],
+        disposition: Disposition.parse(strings[2]),
+        tier: Tier(int.parse(tier!.group(1)!)),
+        leavesOpen: strings[3],
+        guidance: strings[4],
+        active: true,
+        source: Source.seed,
+      );
+    }
+
+    expect(fromSql, isNotEmpty,
+        reason: 'no INSERT INTO construct_rule was read out of reference.sql');
+    expect(referenceConstructs.length, fromSql.length,
+        reason: 'the Dart corpus has ${referenceConstructs.length} constructs and '
+            'reference.sql has ${fromSql.length}');
+
+    for (final c in referenceConstructs) {
+      final sqlRow = fromSql[c.code];
+      expect(sqlRow, isNotNull,
+          reason: '${c.code} is in the Dart corpus and not in reference.sql');
+      expect(c.title, sqlRow!.title, reason: '${c.code} title');
+      expect(c.disposition, sqlRow.disposition, reason: '${c.code} disposition');
+      expect(c.tier.value, sqlRow.tier.value, reason: '${c.code} tier');
+      expect(c.leavesOpen, sqlRow.leavesOpen, reason: '${c.code} leaves open');
+      expect(c.guidance, sqlRow.guidance, reason: '${c.code} guidance');
+    }
+  });
+
+  test('every shipped construct says what it leaves open, and cites nothing', () {
+    for (final c in referenceConstructs) {
+      expect(c.title.trim(), isNotEmpty, reason: c.code);
+      expect(c.leavesOpen.trim(), isNotEmpty, reason: c.code);
+      expect(c.guidance.trim(), isNotEmpty, reason: c.code);
+      expect(c.tier.known, isTrue,
+          reason: '${c.code} ships outside the four-way scale');
+      expect(c.source, Source.seed, reason: c.code);
+      // Nothing in this corpus is presented as coming from a source. A row that
+      // quoted one would be a claim no test backs.
+      final lowered = '${c.title} ${c.leavesOpen}'.toLowerCase();
+      for (final giveaway in <String>[
+        'ecma-376',
+        'iso/iec',
+        'the specification says',
+      ]) {
+        expect(lowered.contains(giveaway), isFalse,
+            reason: '${c.code} reads as if it were quoting a source');
+      }
+    }
+  });
+
+  test('the Dart corpus and the Dart tracer know the same construct codes', () {
+    final corpus = referenceConstructs.map((c) => c.code).toSet();
+    final codes = ConstructCodes.all.toSet();
+    expect(corpus.difference(codes), isEmpty,
+        reason: 'the corpus carries constructs nothing produces');
+    expect(codes.difference(corpus), isEmpty,
+        reason: 'the tracer names codes the corpus cannot explain');
+  });
+
+  test('db/seed/reference.sql and the Dart settings carry the same values', () {
+    final sql = stripComments(seedFile('reference.sql').readAsStringSync());
+    final fromSql = <String, int>{};
+    for (final statement in sqlStatements(sql)) {
+      if (!statement.contains('INSERT INTO trace_setting')) {
+        continue;
+      }
+      final strings = sqlStrings(statement);
+      final value = RegExp(r",\s*(\d+),\s*'seed'").firstMatch(statement);
+      expect(value, isNotNull, reason: 'no value in $statement');
+      fromSql[strings[0]] = int.parse(value!.group(1)!);
+    }
+    expect(fromSql, isNotEmpty);
+    expect(referenceSettings.length, fromSql.length);
+    for (final setting in referenceSettings) {
+      expect(setting.valueInt, fromSql[setting.key], reason: setting.key);
+    }
+  });
+
+  test(
+      'the Dart tracer produces, for the sample selections, the findings '
+      'db/seed/demo.sql stores', () {
+    final sql = stripComments(seedFile('demo.sql').readAsStringSync());
+
+    // One entry per stored finding: reference, finding number, kind, code,
+    // sheet, cell, depth, hidden.
+    final stored = <String, List<String>>{};
+    for (final statement in sqlStatements(sql)) {
+      if (!statement.contains('INSERT INTO trace_finding')) {
+        continue;
+      }
+      final head = RegExp(
+              r"SELECT 1, r\.id, (\d+), '([a-z]+)', '([^']+)',\s*'([^']*)', '([^']*)', (\d+), (\d+),")
+          .firstMatch(statement);
+      final ref = RegExp(r"r\.reference = '([^']+)'").firstMatch(statement);
+      expect(head, isNotNull, reason: 'cannot read the finding in $statement');
+      expect(ref, isNotNull, reason: 'cannot read the trace in $statement');
+      stored.putIfAbsent(ref!.group(1)!, () => <String>[]).add(
+            '${head!.group(1)} ${head.group(2)} ${head.group(3)} '
+            '${head.group(4)}!${head.group(5)} ${head.group(6)} ${head.group(7)}',
+          );
+    }
+    expect(stored, isNotEmpty,
+        reason: 'no INSERT INTO trace_finding was read out of demo.sql');
+
+    final corpus = <String, Construct>{
+      for (final c in referenceConstructs) c.code: c,
+    };
+    final settings = TraceSettings.from(referenceSettings);
+    var sawAChain = false;
+    var sawAnEmptyChain = false;
+
+    for (final sample in sampleTraces) {
+      final parsed = parseSelection(sample.selection, sampleGraph);
+      expect(parsed.selection, isNotNull,
+          reason: '${sample.reference}: ${parsed.errors}');
+      final report =
+          traceDownstream(sampleGraph, parsed.selection!, corpus, settings);
+      final got = <String>[
+        for (final f in report.all)
+          '${f.findingNo} ${f.kind.wire} ${f.constructCode} '
+              '${f.sheetName}!${f.cellRef} ${f.depth} ${f.hidden ? 1 : 0}',
+      ];
+      expect(got, stored[sample.reference] ?? <String>[],
+          reason: '${sample.reference} (${sample.selection})');
+      if (report.downstream.isEmpty) {
+        sawAnEmptyChain = true;
+      } else {
+        sawAChain = true;
+      }
+    }
+
+    // Both halves have to have been exercised, or an empty stored list and an
+    // empty produced list would agree for no reason.
+    expect(sawAChain, isTrue);
+    expect(sawAnEmptyChain, isTrue);
+  });
+
+  test('the Dart tracer produces the detail and the evidence the SQL stores', () {
+    final sql = stripComments(seedFile('demo.sql').readAsStringSync());
+    final storedDetails = <String, List<String>>{};
+    for (final statement in sqlStatements(sql)) {
+      if (!statement.contains('INSERT INTO trace_finding')) {
+        continue;
+      }
+      final ref = RegExp(r"r\.reference = '([^']+)'").firstMatch(statement);
+      final strings = sqlStrings(statement);
+      // kind, code, sheet, cell, detail, evidence, part, then the reference and
+      // the code again in the WHERE clause.
+      expect(strings.length, greaterThanOrEqualTo(9), reason: statement);
+      storedDetails
+          .putIfAbsent(ref!.group(1)!, () => <String>[])
+          .add('${strings[4]}|${strings[5]}|${strings[6]}');
+    }
+
+    final corpus = <String, Construct>{
+      for (final c in referenceConstructs) c.code: c,
+    };
+    final settings = TraceSettings.from(referenceSettings);
+    for (final sample in sampleTraces) {
+      final parsed = parseSelection(sample.selection, sampleGraph);
+      final report =
+          traceDownstream(sampleGraph, parsed.selection!, corpus, settings);
+      final got = <String>[
+        for (final f in report.all) '${f.detail}|${f.evidence}|${f.part}',
+      ];
+      expect(got, storedDetails[sample.reference] ?? <String>[],
+          reason: sample.reference);
+    }
+  });
+
+  test('every sample trace carries the marker that says it is made up', () {
+    expect(sampleTraces, isNotEmpty);
+    for (final sample in sampleTraces) {
+      expect(sample.reference, startsWith(sampleReferencePrefix),
+          reason: sample.reference);
+    }
+  });
+
+  test('the sample marker is the same string on both sides', () {
+    // scripts/verify.sh checks this against backend/domain as well. Here it is
+    // checked against what the sample data actually uses, because a marker that
+    // matches the Go constant but not the rows is still a marker that means
+    // nothing.
+    final sql = seedFile('demo.sql').readAsStringSync();
+    expect(sql, contains("'${sampleReferencePrefix}0001'"));
+  });
 }

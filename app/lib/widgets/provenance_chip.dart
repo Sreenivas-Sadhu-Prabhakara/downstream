@@ -3,13 +3,13 @@ import 'package:flutter/material.dart';
 import '../domain/models.dart';
 import '../theme.dart';
 
-/// Says, on screen, whether a figure is still the value this app shipped with
-/// or a number the shopkeeper put there.
+/// Says, on screen, whether a row still carries the wording this app shipped
+/// with or wording somebody here wrote.
 ///
-/// This is the reference-seed provenance rule surfacing in the interface. A
-/// shipped default is a placeholder with no source behind it, and presenting it
-/// next to an edited figure with no way to tell them apart would let a guess be
-/// read as research.
+/// This is the reference-seed provenance rule surfacing in the interface. Every
+/// shipped row is an editable default with no citation behind it, and showing
+/// one next to an edited row with no way to tell them apart would let a default
+/// be read as research.
 class ProvenanceChip extends StatelessWidget {
   const ProvenanceChip({required this.source, super.key});
 
@@ -18,11 +18,11 @@ class ProvenanceChip extends StatelessWidget {
   /// The words on the chip. They are also what the tests look for, so the
   /// wording cannot drift without a test noticing.
   static const String defaultLabel = 'Shipped default';
-  static const String ownLabel = 'Your figure';
+  static const String ownLabel = 'Your wording';
 
   /// The sentence under a default, spelled out rather than implied.
   static const String defaultExplanation =
-      'Editable default, uncited — change it to your own rate.';
+      'Editable default, uncited — nothing here is quoted from a specification.';
 
   @override
   Widget build(BuildContext context) {
@@ -56,22 +56,21 @@ class ProvenanceChip extends StatelessWidget {
 /// The banner that stays up while made-up rows are on screen.
 ///
 /// It goes away when the sample rows do, and not before: a demonstration that
-/// looks like a real shop's figures is a false claim, whatever the copy
+/// looks like somebody's own workbook is a false claim, whatever the copy
 /// underneath says.
 class SampleDataBanner extends StatelessWidget {
   const SampleDataBanner({super.key});
 
   /// What the banner says, and only what the app can actually do.
   ///
-  /// It used to say "Delete them or start your own to clear this notice", and
-  /// neither half was true: there is no delete anywhere in this app, and saving
-  /// real jobs does not clear the notice, because it is shown while ANY job is
-  /// a sample. An instruction the product does not implement is a false claim
-  /// in shipped copy, so the banner now says where the rows came from and
-  /// stops there.
+  /// It says where the rows came from and stops there. There is no delete
+  /// anywhere in this app and saving a trace of your own does not clear the
+  /// notice, because it is shown while ANY trace on screen is a sample — so an
+  /// instruction to clear it would be a false claim in shipped copy.
   static const String message =
-      'SAMPLE DATA — the jobs marked ${Job.sampleReferencePrefix} are made up. '
-      'They are here because this copy was started with --seed=demo.';
+      'SAMPLE DATA — the traces marked $sampleReferencePrefix, and the workbook '
+      'behind them, are made up. They are here because this copy was started '
+      'with --seed=demo.';
 
   @override
   Widget build(BuildContext context) {

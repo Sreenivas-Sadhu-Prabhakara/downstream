@@ -1,461 +1,261 @@
-import '../domain/date.dart';
+import '../domain/closure.dart';
 import '../domain/models.dart';
-import '../domain/pricing.dart';
-import '../domain/validate.dart';
 import 'api_client.dart';
+import 'demo_seed.dart';
+import 'reference_seed.dart';
 
-/// An in-memory stand-in for the Go service, for the browser demo.
+/// The browser demonstration's service: the whole app, in the page, with nothing
+/// behind it.
 ///
-/// It is seeded with exactly the values in db/seed/reference.sql and
-/// db/seed/demo.sql, and it prices jobs with the Dart port of the Go
-/// calculation, so the demo shows the same figures the real binary would. It
-/// keeps nothing: a refresh puts every value back to what was shipped, and no
-/// request leaves the page.
+/// It carries the same corpus as db/seed/reference.sql and the same two sample
+/// traces as db/seed/demo.sql, and it answers a retrace with the Dart tracer in
+/// app/lib/domain/closure.dart over the graph the Go reader produced. Edits live
+/// as long as the tab does and are thrown away on reload, and the interface says
+/// so.
 ///
-/// It also keeps the provenance rule, because the demo must not look more
-/// trustworthy than the product: a seeded row starts at [Source.seed], any edit
-/// through here flips it to [Source.user], and nothing sets it back.
+/// What it cannot do is open a workbook of yours. Unzipping a file and walking
+/// its XML is the Go program's job, and this page does not pretend otherwise:
+/// [canOpenAWorkbook] is false here for the same reason it is false against the
+/// real service, so the screens are identical either way.
 class DemoApiClient implements ApiClient {
-  DemoApiClient({bool withSampleJobs = true}) {
-    _rates.addAll(_referenceRates());
-    _settings.addAll(_referenceSettings());
-    if (withSampleJobs) {
-      _jobs.addAll(_sampleJobs());
-      _nextJobId = _jobs.length + 1;
+  DemoApiClient() {
+    for (final c in referenceConstructs) {
+      _constructs[c.code] = c;
+    }
+    for (final s in referenceSettings) {
+      _settings[s.key] = s;
+    }
+    var id = 1;
+    for (final sample in sampleTraces) {
+      _traces.add(_build(id++, sample));
     }
   }
 
-  final List<Rate> _rates = <Rate>[];
-  final List<Setting> _settings = <Setting>[];
-  final List<Job> _jobs = <Job>[];
-  int _nextJobId = 1;
-
-  /// db/seed/reference.sql, rate_card. Every figure is a round placeholder, not
-  /// a researched rate — which is why each row ships as [Source.seed] and the
-  /// screens label it an editable default.
-  static List<Rate> _referenceRates() => const <Rate>[
-        Rate(
-          code: 'delivery_local',
-          label: 'Local delivery, per trip',
-          unit: 'trip',
-          ratePaise: 30000,
-          minQtyMilli: 1000,
-          stepQtyMilli: 1000,
-          maxQtyMilli: 10000,
-          active: true,
-          source: Source.seed,
-        ),
-        Rate(
-          code: 'edge_finish_ft',
-          label: 'Edge finishing, per running foot',
-          unit: 'running ft',
-          ratePaise: 4000,
-          minQtyMilli: 1000,
-          stepQtyMilli: 1000,
-          maxQtyMilli: 500000,
-          active: true,
-          source: Source.seed,
-        ),
-        Rate(
-          code: 'job_setup',
-          label: 'Job setup',
-          unit: 'job',
-          ratePaise: 50000,
-          minQtyMilli: 1000,
-          stepQtyMilli: 1000,
-          maxQtyMilli: 1000,
-          active: true,
-          source: Source.seed,
-        ),
-        Rate(
-          code: 'labour_hour',
-          label: 'Labour, per hour',
-          unit: 'hour',
-          ratePaise: 25000,
-          minQtyMilli: 1000,
-          stepQtyMilli: 500,
-          maxQtyMilli: 12000,
-          active: true,
-          source: Source.seed,
-        ),
-        Rate(
-          code: 'material_sheet',
-          label: 'Sheet material',
-          unit: 'sheet',
-          ratePaise: 120000,
-          minQtyMilli: 1000,
-          stepQtyMilli: 1000,
-          maxQtyMilli: 100000,
-          active: true,
-          source: Source.seed,
-        ),
-      ];
-
-  /// db/seed/reference.sql, pricing_setting.
-  static List<Setting> _referenceSettings() => const <Setting>[
-        Setting(
-          key: settingMinimumJobChargePaise,
-          label: 'Minimum charge for any job',
-          unit: 'paise',
-          valueInt: 50000,
-          source: Source.seed,
-        ),
-        Setting(
-          key: settingQuoteValidityDays,
-          label: 'Days a quoted price stays valid',
-          unit: 'days',
-          valueInt: 30,
-          source: Source.seed,
-        ),
-      ];
-
-  /// db/seed/demo.sql. Every one of these is made up, and the reference says so
-  /// in its own text; the interface keeps a SAMPLE banner up while any of them
-  /// is present.
-  static List<Job> _sampleJobs() => const <Job>[
-        Job(
-          id: 1,
-          reference: 'DEMO-0001',
-          title: 'Sample job: three-line quote',
-          customer: 'Demo Customer A (sample data)',
-          jobDate: JobDate(2026, 1, 6),
-          validUntil: JobDate(2026, 2, 5),
-          notes: 'Sample data, not a real job.',
-          subtotalPaise: 544500,
-          minimumChargePaise: 50000,
-          minimumApplied: false,
-          totalPaise: 544500,
-          lines: <JobLine>[
-            JobLine(
-              lineNo: 1,
-              rateCode: 'material_sheet',
-              description: 'Sample line',
-              unit: 'sheet',
-              quantityMilli: 3000,
-              billedQuantityMilli: 3000,
-              unitRatePaise: 120000,
-              amountPaise: 360000,
-              minimumApplied: false,
-              roundedUpToStep: false,
-              clampedAtMaximum: false,
-            ),
-            JobLine(
-              lineNo: 2,
-              rateCode: 'labour_hour',
-              description: 'Sample line',
-              unit: 'hour',
-              quantityMilli: 4500,
-              billedQuantityMilli: 4500,
-              unitRatePaise: 25000,
-              amountPaise: 112500,
-              minimumApplied: false,
-              roundedUpToStep: false,
-              clampedAtMaximum: false,
-            ),
-            JobLine(
-              lineNo: 3,
-              rateCode: 'edge_finish_ft',
-              description: 'Sample line',
-              unit: 'running ft',
-              quantityMilli: 18000,
-              billedQuantityMilli: 18000,
-              unitRatePaise: 4000,
-              amountPaise: 72000,
-              minimumApplied: false,
-              roundedUpToStep: false,
-              clampedAtMaximum: false,
-            ),
-          ],
-        ),
-        Job(
-          id: 2,
-          reference: 'DEMO-0002',
-          title: 'Sample job: under the minimum charge',
-          customer: 'Demo Customer B (sample data)',
-          jobDate: JobDate(2026, 1, 9),
-          validUntil: JobDate(2026, 2, 8),
-          notes: 'Sample data, not a real job.',
-          subtotalPaise: 25000,
-          minimumChargePaise: 50000,
-          minimumApplied: true,
-          totalPaise: 50000,
-          lines: <JobLine>[
-            JobLine(
-              lineNo: 1,
-              rateCode: 'labour_hour',
-              description: 'Sample line',
-              unit: 'hour',
-              quantityMilli: 1000,
-              billedQuantityMilli: 1000,
-              unitRatePaise: 25000,
-              amountPaise: 25000,
-              minimumApplied: false,
-              roundedUpToStep: false,
-              clampedAtMaximum: false,
-            ),
-          ],
-        ),
-        Job(
-          id: 3,
-          reference: 'DEMO-0003',
-          title: 'Sample job: quantity rounded up to the billing step',
-          customer: 'Demo Customer C (sample data)',
-          jobDate: JobDate(2026, 1, 13),
-          validUntil: JobDate(2026, 2, 12),
-          notes: 'Sample data, not a real job.',
-          subtotalPaise: 92500,
-          minimumChargePaise: 50000,
-          minimumApplied: false,
-          totalPaise: 92500,
-          lines: <JobLine>[
-            JobLine(
-              lineNo: 1,
-              rateCode: 'labour_hour',
-              description: 'Sample line',
-              unit: 'hour',
-              quantityMilli: 2200,
-              billedQuantityMilli: 2500,
-              unitRatePaise: 25000,
-              amountPaise: 62500,
-              minimumApplied: false,
-              roundedUpToStep: true,
-              clampedAtMaximum: false,
-            ),
-            JobLine(
-              lineNo: 2,
-              rateCode: 'delivery_local',
-              description: 'Sample line',
-              unit: 'trip',
-              quantityMilli: 1000,
-              billedQuantityMilli: 1000,
-              unitRatePaise: 30000,
-              amountPaise: 30000,
-              minimumApplied: false,
-              roundedUpToStep: false,
-              clampedAtMaximum: false,
-            ),
-          ],
-        ),
-      ];
+  final Map<String, Construct> _constructs = <String, Construct>{};
+  final Map<String, Setting> _settings = <String, Setting>{};
+  final List<Trace> _traces = <Trace>[];
 
   @override
-  Future<List<Rate>> listRates({bool includeRetired = false}) async {
-    final rates = _rates.where((r) => includeRetired || r.active).toList()
-      ..sort((a, b) => a.code.compareTo(b.code));
-    return rates;
+  bool get canOpenAWorkbook => false;
+
+  Map<String, Construct> get _corpus => _constructs;
+
+  TraceSettings get _traceSettings =>
+      TraceSettings.from(_settings.values.toList(growable: false));
+
+  /// Runs the Dart tracer over the shipped graph.
+  Report _run(String selection) {
+    final parsed = parseSelection(selection, sampleGraph);
+    if (parsed.selection == null) {
+      throw ApiException(400, parsed.errors);
+    }
+    return traceDownstream(sampleGraph, parsed.selection!, _corpus, _traceSettings);
+  }
+
+  Trace _build(int id, SampleTrace sample) {
+    final report = _run(sample.selection);
+    return Trace(
+      id: id,
+      reference: sample.reference,
+      title: sample.title,
+      workbookName: sampleGraph.workbookName,
+      tracedOn: sample.tracedOn,
+      selection: sample.selection,
+      sheetCount: report.sheetCount,
+      formulaCount: report.formulaCount,
+      downstreamCount: report.downstream.length,
+      unfollowedCount: report.unfollowed.length,
+      terminalCount: report.terminals.length,
+      hiddenCount: report.hiddenCount,
+      complete: report.complete,
+      isSample: sample.reference.toUpperCase().startsWith(sampleReferencePrefix),
+      source: Source.user,
+      findings: report.all,
+    );
   }
 
   @override
-  Future<Rate> updateRate(String code, RateUpdate update) async {
-    final index = _rates.indexWhere((r) => r.code == code);
-    if (index < 0) {
+  Future<List<Construct>> listConstructs({bool includeInactive = false}) async {
+    final rows = _constructs.values
+        .where((c) => includeInactive || c.active)
+        .toList(growable: false)
+      ..sort((a, b) => a.code.compareTo(b.code));
+    return rows;
+  }
+
+  @override
+  Future<Construct> updateConstruct(String code, ConstructUpdate update) async {
+    final existing = _constructs[code];
+    if (existing == null) {
       throw ApiException(404, <String, String>{'request': 'not found'});
     }
-    final errs = validateRateUpdate(update);
-    if (errs.isNotEmpty) {
-      throw ApiException(400, errs);
+    final errors = update.validate();
+    if (errors.isNotEmpty) {
+      throw ApiException(400, errors);
     }
-    // Any write is the shopkeeper's, permanently. Nothing here ever sets a row
-    // back to Source.seed.
-    final updated = _rates[index].copyWith(
-      label: update.label,
-      unit: update.unit,
-      ratePaise: update.ratePaise,
-      minQtyMilli: update.minQtyMilli,
-      stepQtyMilli: update.stepQtyMilli,
-      maxQtyMilli: update.maxQtyMilli,
+    final updated = existing.copyWith(
+      title: update.title.trim(),
+      tier: update.tier,
+      leavesOpen: update.leavesOpen.trim(),
+      guidance: update.guidance.trim(),
       source: Source.user,
     );
-    _rates[index] = updated;
+    _constructs[code] = updated;
+    _rebuildSamples();
     return updated;
   }
 
   @override
-  Future<Rate> setRateActive(String code, {required bool active}) async {
-    final index = _rates.indexWhere((r) => r.code == code);
-    if (index < 0) {
+  Future<Construct> setConstructActive(String code, {required bool active}) async {
+    final existing = _constructs[code];
+    if (existing == null) {
       throw ApiException(404, <String, String>{'request': 'not found'});
     }
-    final updated = _rates[index].copyWith(active: active, source: Source.user);
-    _rates[index] = updated;
+    if (!active && !existing.switchable) {
+      throw ApiException(400, <String, String>{
+        'active': 'a construct the chain runs through cannot be switched off: a '
+            'cell is downstream of the selection or it is not, and hiding this row '
+            'would leave the chain unexplained rather than shorter',
+      });
+    }
+    final updated = existing.copyWith(active: active, source: Source.user);
+    _constructs[code] = updated;
+    _rebuildSamples();
     return updated;
   }
 
   @override
   Future<List<Setting>> listSettings() async {
-    final settings = List<Setting>.from(_settings)
+    final rows = _settings.values.toList(growable: false)
       ..sort((a, b) => a.key.compareTo(b.key));
-    return settings;
+    return rows;
   }
 
   @override
   Future<Setting> updateSetting(String key, int valueInt) async {
-    final index = _settings.indexWhere((s) => s.key == key);
-    if (index < 0) {
+    final existing = _settings[key];
+    if (existing == null) {
       throw ApiException(404, <String, String>{'request': 'not found'});
     }
-    if (valueInt < 0) {
-      throw ApiException(400, <String, String>{
-        'valueInt': 'This value cannot be negative.',
-      });
+    final errors = _validateSettingValue(key, valueInt);
+    if (errors.isNotEmpty) {
+      throw ApiException(400, errors);
     }
-    final updated =
-        _settings[index].copyWith(valueInt: valueInt, source: Source.user);
-    _settings[index] = updated;
+    final updated = existing.copyWith(valueInt: valueInt, source: Source.user);
+    _settings[key] = updated;
+    _rebuildSamples();
     return updated;
   }
 
-  @override
-  Future<Quote> estimate({
-    required String jobDate,
-    required List<LineDraft> lines,
-  }) async {
-    final date = JobDate.tryParse(jobDate);
-    final errs = <String, String>{};
-    if (date == null) {
-      errs['jobDate'] = 'Job date must be YYYY-MM-DD.';
+  /// The same bounds backend/domain enforces, so the demonstration refuses
+  /// exactly what the product refuses.
+  Map<String, String> _validateSettingValue(String key, int value) {
+    if (value <= 0) {
+      return <String, String>{'valueInt': 'the value must be greater than zero'};
     }
-    if (lines.isEmpty) {
-      errs['lines'] = 'A job needs at least one line item.';
+    final limit = switch (key) {
+      SettingKeys.maxWorkbookBytes => 4000000,
+      SettingKeys.maxFormulaCells => 2000000,
+      SettingKeys.maxDepth => 500,
+      SettingKeys.maxFindings => 100000,
+      _ => 0,
+    };
+    if (limit > 0 && value > limit) {
+      return <String, String>{'valueInt': 'the largest this can be is $limit'};
     }
-    if (errs.isNotEmpty) {
-      throw ApiException(400, errs);
-    }
-    return priceJob(_quoteInput(date!, lines));
+    return <String, String>{};
   }
 
   @override
-  Future<List<Job>> listJobs({int limit = 0}) async {
-    final jobs = List<Job>.from(_jobs)
+  Future<List<Trace>> listTraces({int limit = 0}) async {
+    // Newest first, by the date it was traced and then by the order it was
+    // saved — the same order the service's own query uses, so the two clients
+    // put the same trace at the top of the list.
+    final rows = _traces.toList()
       ..sort((a, b) {
-        final byDate = b.jobDate.toString().compareTo(a.jobDate.toString());
+        final byDate = b.tracedOn.compareTo(a.tracedOn);
         return byDate != 0 ? byDate : b.id.compareTo(a.id);
       });
-    // Lines belong to getJob; listJobs returns the heads only, as the service
-    // does, so a screen cannot come to depend on lines it will not be given.
-    final heads = jobs.map(_withoutLines).toList();
-    if (limit > 0 && heads.length > limit) {
-      return heads.sublist(0, limit);
+    if (limit > 0 && rows.length > limit) {
+      return rows.sublist(0, limit);
     }
-    return heads;
+    return rows;
   }
 
   @override
-  Future<Job> getJob(int id) async {
-    final index = _jobs.indexWhere((j) => j.id == id);
-    if (index < 0) {
-      throw ApiException(404, <String, String>{'request': 'not found'});
+  Future<Trace> getTrace(int id) async {
+    for (final t in _traces) {
+      if (t.id == id) {
+        return t;
+      }
     }
-    return _jobs[index];
+    throw ApiException(404, <String, String>{'request': 'not found'});
   }
 
   @override
-  Future<Job> createJob(JobDraft draft) async {
-    final errs = validateJobDraft(draft);
-    if (_jobs.any((j) => j.reference == draft.reference)) {
-      errs.putIfAbsent(
-        'reference',
-        () => 'A job with this reference already exists.',
-      );
-    }
-    for (var i = 0; i < draft.lines.length; i++) {
-      if (!_rates.any(
-        (r) => r.code == draft.lines[i].rateCode && r.active,
-      )) {
-        errs.putIfAbsent(
-          'lines[$i].rateCode',
-          () => 'There is no rate with this code on the rate card.',
-        );
-      }
-    }
-    if (errs.isNotEmpty) {
-      throw ApiException(400, errs);
-    }
-
-    final quote = priceJob(_quoteInput(draft.jobDate, draft.lines));
-    if (!quote.ok) {
-      throw ApiException(400, <String, String>{'lines': quote.note});
-    }
-    for (var i = 0; i < quote.lines.length; i++) {
-      if (quote.lines[i].notBillable) {
-        throw ApiException(400, <String, String>{
-          'lines[$i].quantityMilli':
-              'This rate cannot be billed at any quantity; check its maximum '
-                  'on the rate card.',
-        });
-      }
-    }
-
-    final job = Job(
-      id: _nextJobId++,
-      reference: draft.reference,
-      title: draft.title,
-      customer: draft.customer,
-      jobDate: draft.jobDate,
-      validUntil: quote.validUntil,
-      notes: draft.notes,
-      subtotalPaise: quote.subtotalPaise,
-      minimumChargePaise: quote.minimumChargePaise,
-      minimumApplied: quote.minimumApplied,
-      totalPaise: quote.totalPaise,
-      lines: quote.lines
-          .map((l) => JobLine(
-                lineNo: l.lineNo,
-                rateCode: l.rateCode,
-                description: l.description,
-                unit: l.unit,
-                quantityMilli: l.quantityMilli,
-                billedQuantityMilli: l.billedQuantityMilli,
-                unitRatePaise: l.unitRatePaise,
-                amountPaise: l.amountPaise,
-                minimumApplied: l.minimumApplied,
-                roundedUpToStep: l.roundedUpToStep,
-                clampedAtMaximum: l.clampedAtMaximum,
-              ))
-          .toList(),
-    );
-    _jobs.add(job);
-    return job;
+  Future<Report> retrace(int traceId, String selection) async {
+    await getTrace(traceId);
+    return _run(selection);
   }
 
-  /// Resolves requested lines against the rate card, exactly as the Go handler
-  /// does: a line naming a rate the shop does not have, or a retired one, is
-  /// dropped rather than priced at a guess.
-  QuoteInput _quoteInput(JobDate date, List<LineDraft> lines) {
-    final byCode = <String, Rate>{
-      for (final r in _rates.where((r) => r.active)) r.code: r,
-    };
-    final inputs = <QuoteLineInput>[];
-    for (final line in lines) {
-      final rate = byCode[line.rateCode];
-      if (rate == null) {
-        continue;
-      }
-      inputs.add(QuoteLineInput(
-        rate: rate,
-        description: line.description,
-        quantityMilli: line.quantityMilli,
-      ));
+  @override
+  Future<Trace> createTraceFrom({
+    required int fromTraceId,
+    required String reference,
+    required String title,
+    required String selection,
+    required String tracedOn,
+  }) async {
+    await getTrace(fromTraceId);
+    final errors = <String, String>{};
+    final ref = reference.trim();
+    if (ref.isEmpty) {
+      errors['reference'] = 'a reference is needed so the trace can be found again';
+    } else if (ref.toUpperCase().startsWith(sampleReferencePrefix)) {
+      errors['reference'] = 'a reference starting with $sampleReferencePrefix is '
+          'reserved for the sample traces, which are made up';
+    } else if (_traces.any((t) => t.reference == ref)) {
+      errors['reference'] = 'a saved trace with this reference already exists';
     }
-    return QuoteInput(
-      jobDate: date,
-      settings: PricingSettings.from(_settings),
-      lines: inputs,
+    if (title.trim().isEmpty) {
+      errors['title'] = 'the title must be between 1 and 120 characters';
+    }
+    if (errors.isNotEmpty) {
+      throw ApiException(400, errors);
+    }
+
+    final report = _run(selection);
+    final trace = Trace(
+      id: _traces.length + 1,
+      reference: ref,
+      title: title.trim(),
+      workbookName: sampleGraph.workbookName,
+      tracedOn: tracedOn,
+      selection: selection.trim(),
+      sheetCount: report.sheetCount,
+      formulaCount: report.formulaCount,
+      downstreamCount: report.downstream.length,
+      unfollowedCount: report.unfollowed.length,
+      terminalCount: report.terminals.length,
+      hiddenCount: report.hiddenCount,
+      complete: report.complete,
+      isSample: false,
+      source: Source.user,
+      findings: report.all,
     );
+    _traces.add(trace);
+    return trace;
   }
 
-  Job _withoutLines(Job j) => Job(
-        id: j.id,
-        reference: j.reference,
-        title: j.title,
-        customer: j.customer,
-        jobDate: j.jobDate,
-        validUntil: j.validUntil,
-        notes: j.notes,
-        subtotalPaise: j.subtotalPaise,
-        minimumChargePaise: j.minimumChargePaise,
-        minimumApplied: j.minimumApplied,
-        totalPaise: j.totalPaise,
-        lines: const <JobLine>[],
-      );
+  /// Re-derives the sample traces after a corpus or settings edit.
+  ///
+  /// A trace saved through the app keeps the words it was produced under, just
+  /// as it does in the product; the two SHIPPED samples are re-derived instead,
+  /// so that switching a construct off on this page visibly changes what the
+  /// sample reports rather than leaving a stale answer on screen.
+  void _rebuildSamples() {
+    for (var i = 0; i < sampleTraces.length && i < _traces.length; i++) {
+      _traces[i] = _build(_traces[i].id, sampleTraces[i]);
+    }
+  }
 }

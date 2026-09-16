@@ -68,6 +68,7 @@ func NewServer(store domain.Store, opts ...Option) http.Handler {
 	api.HandleFunc("GET /api/traces", s.handleListTraces)
 	api.HandleFunc("POST /api/traces", s.handleCreateTrace)
 	api.HandleFunc("GET /api/traces/{id}", s.handleGetTrace)
+	api.HandleFunc("POST /api/traces/{id}/retrace", s.handleRetrace)
 
 	// Everything under /api/ is answered in JSON, including the two failures
 	// net/http answers in plain text: an unknown path and a method that is not
