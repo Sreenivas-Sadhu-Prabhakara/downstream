@@ -18,13 +18,15 @@ go run ./backend/cmd/server book.xlsx 'Inputs!C4'
 ```
 
 Three lists come back, in this order. What it could not follow is first, on
-purpose: it is the part that decides whether the rest can be trusted.
+purpose: it is the part that decides whether the rest can be trusted. The run
+below is of the made-up workbook `--seed=demo` carries, with most of its lines
+left out so it fits on a page; the counts are the ones you get if you run it.
 
 ```
-book.xlsx: what is downstream of Inputs!C4
+sample-model.xlsx: what is downstream of Inputs!C4
 
 --- chains this trace could not follow ---
-book.xlsx:Inputs!F4: HIDING? INDIRECT               this cell is not in the answer, so if what this construct reads points at your selection, this cell and everything downstream of it is missing
+sample-model.xlsx:Inputs!F4: HIDING? INDIRECT               this cell is not in the answer, so if what this construct reads points at your selection, this cell and everything downstream of it is missing
         | INDIRECT(
         construct:   INDIRECT, which builds a reference out of text while the sheet is calculating.
         costs:       the chain stops here, so something downstream may be missing
@@ -32,11 +34,11 @@ book.xlsx:Inputs!F4: HIDING? INDIRECT               this cell is not in the answ
         by hand:     Read the argument by hand and trace the cells it names as a second selection.
 
 --- formulas downstream of the selection (13) ---
-book.xlsx:Inputs!E5: step 1  SHARED-SIBLING         reads Inputs!C4, which covers C4; the formula shown is derived from the shared group's master at E4
+sample-model.xlsx:Inputs!E5: step 1  SHARED-SIBLING         reads Inputs!C4, which covers C4; the formula shown is derived from the shared group's master at E4
         | =$C$4*2
 
 --- what sits at the end of the chain (8) ---
-book.xlsx:Summary!B2:B5: end     CHART-SERIES           series in chart1.xml covers B2, which is in the answer
+sample-model.xlsx:Summary!B2:B5: end     CHART-SERIES           series in chart1.xml covers B2, which is in the answer
         | Summary!$B$2:$B$5
 ```
 
@@ -93,9 +95,10 @@ so nothing of yours is ever shown to you as made up.
 
 The reader walks the parts of the file itself. It resolves the shared formula
 groups a filled-down column is stored as — the text sits on one cell and the rest
-carry nothing but a group number, so a reader that goes by stored text finds one
-cell of a group of twenty-four. It reads defined names, chart series, pivot cache
-sources, print areas, tables, validation rules and conditional formats.
+carry nothing but a group number, so a reader that goes by stored text finds the
+one cell and misses the rest of the group however long it is. It reads defined
+names, chart series, pivot cache sources, print areas, tables, validation rules
+and conditional formats.
 
 What it will not follow, it names. A reference built by `INDIRECT`, moved by
 `OFFSET`, pointing into another workbook, spanning a run of sheets, written as a

@@ -115,28 +115,30 @@
   <h2>The gaps come before the answer</h2>
   <p>A trace that is quietly incomplete is worse than no trace. So the first
   thing printed is not the answer — it is every construct the program refused to
-  follow, ranked by whether it could be hiding part of the answer:</p>
-  <pre>$ downstream book.xlsx 'Inputs!C4'
-book.xlsx: what is downstream of Inputs!C4
+  follow, ranked by whether it could be hiding part of the answer. This is the
+  made-up workbook in the demonstration above, with most of its lines left out so
+  it fits here; the counts are the ones you get if you run it:</p>
+  <pre>$ downstream sample-model.xlsx 'Inputs!C4'
+sample-model.xlsx: what is downstream of Inputs!C4
 
 --- chains this trace could not follow ---
-book.xlsx:Inputs!F4: HIDING? INDIRECT      this cell is not in the answer, so if what this
+sample-model.xlsx:Inputs!F4: HIDING? INDIRECT      this cell is not in the answer, so if what this
                                            construct reads points at your selection, this cell
                                            and everything downstream of it is missing
         | INDIRECT(
-book.xlsx:Inputs!G4: covered OFFSET        this cell is in the answer already, through a
+sample-model.xlsx:Inputs!G4: covered OFFSET        this cell is in the answer already, through a
                                            reference that was followed
 
 --- formulas downstream of the selection (13) ---
-book.xlsx:Inputs!E5: step 1  SHARED-SIBLING  reads Inputs!C4; the formula shown is derived
+sample-model.xlsx:Inputs!E5: step 1  SHARED-SIBLING  reads Inputs!C4; the formula shown is derived
                                              from the shared group's master at E4
         | =$C$4*2
 
 --- what sits at the end of the chain (8) ---
-book.xlsx:Summary!B2:B5: end  CHART-SERIES   series in chart1.xml covers B2
+sample-model.xlsx:Summary!B2:B5: end  CHART-SERIES   series in chart1.xml covers B2
         | Summary!$B$2:$B$5
 
-book.xlsx: 13 downstream over 3 sheet(s) and 21 formula(s); 8 end point(s); 13 not followed
+sample-model.xlsx: 13 downstream over 3 sheet(s) and 21 formula(s); 8 end point(s); 13 not followed
   the answer is INCOMPLETE: 12 construct(s) not followed could be hiding a chain</pre>
   <p>It exits 0 when the answer is complete and 1 when something could be hiding
   part of it, which is the thing worth branching on in a build. The whole sample
