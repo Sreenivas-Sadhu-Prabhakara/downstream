@@ -3,116 +3,146 @@ package api
 import (
 	"context"
 	"fmt"
+	"os"
+	"regexp"
 	"sort"
+	"strconv"
+	"strings"
+	"sync"
+	"testing"
+	"time"
 
 	"github.com/Sreenivas-Sadhu-Prabhakara/downstream/backend/domain"
 )
 
-// fakeStore is an in-memory domain.Store. The handler tests run against it, so
-// they need no Postgres: that is what declaring the interface in the domain
-// buys. The pgx implementation is tested separately, against a real database.
+// A store that is a map.
+//
+// The point of declaring the interface in backend/domain is that this package
+// can be tested without a database at all: these tests are about status codes,
+// request shapes and the boundary's own rules, and a real database would only
+// make them slower and more likely to fail for reasons that are not the
+// handlers'.
 type fakeStore struct {
-	rates    map[string]domain.Rate
-	settings map[string]domain.Setting
-	jobs     map[int64]domain.Job
-	nextID   int64
+	mu         sync.Mutex
+	constructs map[string]domain.Construct
+	settings   map[string]domain.Setting
+	traces     map[int64]domain.Trace
+	nextID     int64
 
-	// failWith, when set, is returned by every method, so the handlers' 500
-	// path can be exercised.
+	// failWith, when set, is returned by every method, so the 500 path can be
+	// exercised without breaking anything.
 	failWith error
 }
 
-var _ domain.Store = (*fakeStore)(nil)
-
-func newFakeStore() *fakeStore {
-	f := &fakeStore{
-		rates:    map[string]domain.Rate{},
-		settings: map[string]domain.Setting{},
-		jobs:     map[int64]domain.Job{},
-		nextID:   1,
+// newFakeStore builds a store carrying the corpus that actually ships, read out
+// of db/seed/reference.sql. A handler test against an invented corpus would
+// prove nothing about the app that runs.
+func newFakeStore(t *testing.T) *fakeStore {
+	t.Helper()
+	fs := &fakeStore{
+		constructs: map[string]domain.Construct{},
+		settings:   map[string]domain.Setting{},
+		traces:     map[int64]domain.Trace{},
+		nextID:     1,
 	}
-	// The same values db/seed/reference.sql ships, so the handler tests and the
-	// seed cannot disagree about what a fresh install looks like.
-	for _, r := range []domain.Rate{
-		{Code: "labour_hour", Label: "Labour, per hour", Unit: "hour", RatePaise: 25000,
-			MinQtyMilli: 1000, StepQtyMilli: 500, MaxQtyMilli: 12000, Active: true, Source: domain.SourceSeed},
-		{Code: "material_sheet", Label: "Sheet material", Unit: "sheet", RatePaise: 120000,
-			MinQtyMilli: 1000, StepQtyMilli: 1000, MaxQtyMilli: 100000, Active: true, Source: domain.SourceSeed},
-		{Code: "edge_finish_ft", Label: "Edge finishing, per running foot", Unit: "running ft", RatePaise: 4000,
-			MinQtyMilli: 1000, StepQtyMilli: 1000, MaxQtyMilli: 500000, Active: true, Source: domain.SourceSeed},
-		{Code: "retired_rate", Label: "Something no longer offered", Unit: "job", RatePaise: 10000,
-			MinQtyMilli: 1000, StepQtyMilli: 1000, MaxQtyMilli: 1000, Active: false, Source: domain.SourceUser},
-	} {
-		f.rates[r.Code] = r
+	for i, c := range seedConstructs(t) {
+		c.ID = int64(i + 1)
+		c.Active = true
+		c.Source = domain.SourceSeed
+		c.UpdatedAt = time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC)
+		fs.constructs[c.Code] = c
 	}
-	for _, s := range []domain.Setting{
-		{Key: domain.SettingMinimumJobChargePaise, Label: "Minimum charge for any job", Unit: "paise",
-			ValueInt: 50000, Source: domain.SourceSeed},
-		{Key: domain.SettingQuoteValidityDays, Label: "Days a quoted price stays valid", Unit: "days",
-			ValueInt: 30, Source: domain.SourceSeed},
-	} {
-		f.settings[s.Key] = s
+	for i, s := range seedSettings(t) {
+		s.ID = int64(i + 1)
+		s.Source = domain.SourceSeed
+		s.UpdatedAt = time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC)
+		fs.settings[s.Key] = s
 	}
-	return f
+	return fs
 }
 
-func (f *fakeStore) ListRates(_ context.Context, _ int64, includeInactive bool) ([]domain.Rate, error) {
+func (f *fakeStore) check() error {
 	if f.failWith != nil {
-		return nil, f.failWith
+		return f.failWith
 	}
-	out := []domain.Rate{}
-	for _, r := range f.rates {
-		if r.Active || includeInactive {
-			out = append(out, r)
+	return nil
+}
+
+func (f *fakeStore) ListConstructs(_ context.Context, profileID int64, includeInactive bool) ([]domain.Construct, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if err := f.check(); err != nil {
+		return nil, err
+	}
+	if profileID != domain.DefaultProfileID {
+		return []domain.Construct{}, nil
+	}
+	out := []domain.Construct{}
+	for _, c := range f.constructs {
+		if c.Active || includeInactive {
+			out = append(out, c)
 		}
 	}
 	sort.Slice(out, func(i, j int) bool { return out[i].Code < out[j].Code })
 	return out, nil
 }
 
-func (f *fakeStore) GetRate(_ context.Context, _ int64, code string) (domain.Rate, error) {
-	if f.failWith != nil {
-		return domain.Rate{}, f.failWith
+func (f *fakeStore) GetConstruct(_ context.Context, profileID int64, code string) (domain.Construct, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if err := f.check(); err != nil {
+		return domain.Construct{}, err
 	}
-	r, ok := f.rates[code]
-	if !ok {
-		return domain.Rate{}, fmt.Errorf("get rate: %w", domain.ErrNotFound)
+	c, ok := f.constructs[code]
+	if !ok || profileID != domain.DefaultProfileID {
+		return domain.Construct{}, fmt.Errorf("get construct: %w", domain.ErrNotFound)
 	}
-	return r, nil
+	return c, nil
 }
 
-func (f *fakeStore) UpdateRate(_ context.Context, _ int64, code string, in domain.RateUpdate) (domain.Rate, error) {
-	if f.failWith != nil {
-		return domain.Rate{}, f.failWith
+func (f *fakeStore) UpdateConstruct(_ context.Context, profileID int64, code string, in domain.ConstructUpdate) (domain.Construct, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if err := f.check(); err != nil {
+		return domain.Construct{}, err
 	}
-	r, ok := f.rates[code]
-	if !ok {
-		return domain.Rate{}, fmt.Errorf("update rate: %w", domain.ErrNotFound)
+	c, ok := f.constructs[code]
+	if !ok || profileID != domain.DefaultProfileID {
+		return domain.Construct{}, fmt.Errorf("update construct: %w", domain.ErrNotFound)
 	}
-	r.Label, r.Unit, r.RatePaise = in.Label, in.Unit, in.RatePaise
-	r.MinQtyMilli, r.StepQtyMilli, r.MaxQtyMilli = in.MinQtyMilli, in.StepQtyMilli, in.MaxQtyMilli
-	r.Source = domain.SourceUser
-	f.rates[code] = r
-	return r, nil
+	c.Title = in.Title
+	c.Tier = in.Tier
+	c.LeavesOpen = in.LeavesOpen
+	c.Guidance = in.Guidance
+	c.Source = domain.SourceUser
+	f.constructs[code] = c
+	return c, nil
 }
 
-func (f *fakeStore) SetRateActive(_ context.Context, _ int64, code string, active bool) (domain.Rate, error) {
-	if f.failWith != nil {
-		return domain.Rate{}, f.failWith
+func (f *fakeStore) SetConstructActive(_ context.Context, profileID int64, code string, active bool) (domain.Construct, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if err := f.check(); err != nil {
+		return domain.Construct{}, err
 	}
-	r, ok := f.rates[code]
-	if !ok {
-		return domain.Rate{}, fmt.Errorf("set rate active: %w", domain.ErrNotFound)
+	c, ok := f.constructs[code]
+	if !ok || profileID != domain.DefaultProfileID {
+		return domain.Construct{}, fmt.Errorf("set construct active: %w", domain.ErrNotFound)
 	}
-	r.Active = active
-	r.Source = domain.SourceUser
-	f.rates[code] = r
-	return r, nil
+	c.Active = active
+	c.Source = domain.SourceUser
+	f.constructs[code] = c
+	return c, nil
 }
 
-func (f *fakeStore) ListSettings(_ context.Context, _ int64) ([]domain.Setting, error) {
-	if f.failWith != nil {
-		return nil, f.failWith
+func (f *fakeStore) ListSettings(_ context.Context, profileID int64) ([]domain.Setting, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if err := f.check(); err != nil {
+		return nil, err
+	}
+	if profileID != domain.DefaultProfileID {
+		return []domain.Setting{}, nil
 	}
 	out := []domain.Setting{}
 	for _, s := range f.settings {
@@ -122,12 +152,14 @@ func (f *fakeStore) ListSettings(_ context.Context, _ int64) ([]domain.Setting, 
 	return out, nil
 }
 
-func (f *fakeStore) UpdateSetting(_ context.Context, _ int64, key string, valueInt int64) (domain.Setting, error) {
-	if f.failWith != nil {
-		return domain.Setting{}, f.failWith
+func (f *fakeStore) UpdateSetting(_ context.Context, profileID int64, key string, valueInt int64) (domain.Setting, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if err := f.check(); err != nil {
+		return domain.Setting{}, err
 	}
 	s, ok := f.settings[key]
-	if !ok {
+	if !ok || profileID != domain.DefaultProfileID {
 		return domain.Setting{}, fmt.Errorf("update setting: %w", domain.ErrNotFound)
 	}
 	s.ValueInt = valueInt
@@ -136,14 +168,21 @@ func (f *fakeStore) UpdateSetting(_ context.Context, _ int64, key string, valueI
 	return s, nil
 }
 
-func (f *fakeStore) ListJobs(_ context.Context, _ int64, limit int) ([]domain.Job, error) {
-	if f.failWith != nil {
-		return nil, f.failWith
+func (f *fakeStore) ListTraces(_ context.Context, profileID int64, limit int) ([]domain.Trace, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if err := f.check(); err != nil {
+		return nil, err
 	}
-	out := []domain.Job{}
-	for _, j := range f.jobs {
-		j.Lines = nil
-		out = append(out, j)
+	out := []domain.Trace{}
+	if profileID != domain.DefaultProfileID {
+		return out, nil
+	}
+	for _, tr := range f.traces {
+		summary := tr
+		summary.Findings = nil
+		summary.Workbook = nil
+		out = append(out, summary)
 	}
 	sort.Slice(out, func(i, j int) bool { return out[i].ID > out[j].ID })
 	if limit > 0 && len(out) > limit {
@@ -152,46 +191,138 @@ func (f *fakeStore) ListJobs(_ context.Context, _ int64, limit int) ([]domain.Jo
 	return out, nil
 }
 
-func (f *fakeStore) GetJob(_ context.Context, _ int64, id int64) (domain.Job, error) {
-	if f.failWith != nil {
-		return domain.Job{}, f.failWith
+func (f *fakeStore) GetTrace(_ context.Context, profileID int64, id int64) (domain.Trace, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if err := f.check(); err != nil {
+		return domain.Trace{}, err
 	}
-	j, ok := f.jobs[id]
-	if !ok {
-		return domain.Job{}, fmt.Errorf("get job: %w", domain.ErrNotFound)
+	tr, ok := f.traces[id]
+	if !ok || profileID != domain.DefaultProfileID {
+		return domain.Trace{}, fmt.Errorf("get trace: %w", domain.ErrNotFound)
 	}
-	return j, nil
+	return tr, nil
 }
 
-func (f *fakeStore) CreateJob(_ context.Context, _ int64, in domain.JobInput, quote domain.Quote) (domain.Job, error) {
-	if f.failWith != nil {
-		return domain.Job{}, f.failWith
+func (f *fakeStore) CreateTrace(_ context.Context, profileID int64, in domain.TraceInput, rep domain.Report, findings []domain.TraceFinding) (domain.Trace, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if err := f.check(); err != nil {
+		return domain.Trace{}, err
 	}
-	for _, j := range f.jobs {
-		if j.Reference == in.Reference {
-			return domain.Job{}, fmt.Errorf("create job: %w", domain.ErrDuplicate)
+	for _, tr := range f.traces {
+		if tr.Reference == in.Reference {
+			return domain.Trace{}, fmt.Errorf("save trace: %w", domain.ErrDuplicate)
 		}
 	}
-	job := domain.Job{
-		ID: f.nextID, Reference: in.Reference, Title: in.Title, Customer: in.Customer,
-		JobDate: in.JobDate, ValidUntil: quote.ValidUntil, Notes: in.Notes,
-		SubtotalPaise: quote.SubtotalPaise, MinimumChargePaise: quote.MinimumChargePaise,
-		MinimumApplied: quote.MinimumApplied, TotalPaise: quote.TotalPaise,
-		Source: domain.SourceUser,
+	tr := domain.Trace{
+		ID: f.nextID, Reference: in.Reference, Title: in.Title,
+		WorkbookName: in.WorkbookName, TracedOn: in.TracedOn,
+		SelectionText: in.SelectionText, Workbook: in.Workbook,
+		Provenance: domain.SourceUser, Findings: findings,
 	}
-	for _, l := range quote.Lines {
-		job.Lines = append(job.Lines, domain.JobLine{
-			LineNo: l.LineNo, RateCode: l.RateCode, Description: l.Description, Unit: l.Unit,
-			QuantityMilli: l.QuantityMilli, BilledQuantityMilli: l.BilledQuantityMilli,
-			UnitRatePaise: l.UnitRatePaise, AmountPaise: l.AmountPaise,
-			MinimumApplied: l.MinimumApplied, RoundedUpToStep: l.RoundedUpToStep,
-			ClampedAtMaximum: l.ClampedAtMaximum,
-		})
-	}
-	f.jobs[job.ID] = job
+	tr.CountsFrom(rep)
 	f.nextID++
-	return job, nil
+	f.traces[tr.ID] = tr
+	_ = profileID
+	return tr, nil
 }
 
-// errStoreDown stands in for a driver failure.
-var errStoreDown = fmt.Errorf("the database is not reachable")
+// --- the shipped corpus, read out of the SQL --------------------------------
+//
+// The same reader as backend/domain's tests. It is repeated here rather than
+// exported because it is a test's business how it reads a fixture, and exporting
+// it would put a SQL parser in the shipped binary.
+
+var (
+	constructInsert = regexp.MustCompile(`(?s)INSERT INTO construct_rule \([^)]*\)\s*VALUES\s*\((.*?)\)\s*ON CONFLICT`)
+	settingInsert   = regexp.MustCompile(`(?s)INSERT INTO trace_setting \([^)]*\)\s*VALUES\s*\((.*?)\)\s*ON CONFLICT`)
+)
+
+func seedSQL(t *testing.T) string {
+	t.Helper()
+	data, err := os.ReadFile("../../db/seed/reference.sql")
+	if err != nil {
+		t.Fatalf("read db/seed/reference.sql: %v", err)
+	}
+	return string(data)
+}
+
+func sqlValues(list string) []string {
+	var out []string
+	var cur strings.Builder
+	i := 0
+	for i < len(list) {
+		switch list[i] {
+		case '\'':
+			j := i + 1
+			for j < len(list) {
+				if list[j] == '\'' {
+					if j+1 < len(list) && list[j+1] == '\'' {
+						cur.WriteByte('\'')
+						j += 2
+						continue
+					}
+					break
+				}
+				cur.WriteByte(list[j])
+				j++
+			}
+			i = j + 1
+		case ',':
+			out = append(out, strings.TrimSpace(cur.String()))
+			cur.Reset()
+			i++
+		default:
+			cur.WriteByte(list[i])
+			i++
+		}
+	}
+	out = append(out, strings.TrimSpace(cur.String()))
+	return out
+}
+
+func seedConstructs(t *testing.T) []domain.Construct {
+	t.Helper()
+	matches := constructInsert.FindAllStringSubmatch(seedSQL(t), -1)
+	if len(matches) == 0 {
+		t.Fatal("db/seed/reference.sql carries no construct rows")
+	}
+	out := make([]domain.Construct, 0, len(matches))
+	for _, m := range matches {
+		v := sqlValues(m[1])
+		if len(v) != 8 {
+			t.Fatalf("a construct row has %d values, want 8", len(v))
+		}
+		tier, err := strconv.Atoi(v[4])
+		if err != nil {
+			t.Fatalf("construct %s has an unreadable tier %q", v[1], v[4])
+		}
+		out = append(out, domain.Construct{
+			Code: v[1], Title: v[2], Disposition: domain.Disposition(v[3]),
+			Tier: domain.Tier(tier), LeavesOpen: v[5], Guidance: v[6],
+		})
+	}
+	return out
+}
+
+func seedSettings(t *testing.T) []domain.Setting {
+	t.Helper()
+	matches := settingInsert.FindAllStringSubmatch(seedSQL(t), -1)
+	if len(matches) == 0 {
+		t.Fatal("db/seed/reference.sql carries no setting rows")
+	}
+	out := make([]domain.Setting, 0, len(matches))
+	for _, m := range matches {
+		v := sqlValues(m[1])
+		if len(v) != 6 {
+			t.Fatalf("a setting row has %d values, want 6", len(v))
+		}
+		value, err := strconv.ParseInt(v[4], 10, 64)
+		if err != nil {
+			t.Fatalf("setting %s has an unreadable value %q", v[1], v[4])
+		}
+		out = append(out, domain.Setting{Key: v[1], Label: v[2], Unit: v[3], ValueInt: value})
+	}
+	return out
+}

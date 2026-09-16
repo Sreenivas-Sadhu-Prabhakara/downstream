@@ -1,7 +1,10 @@
 package api
 
 import (
+	"bytes"
+	"encoding/base64"
 	"encoding/json"
+	"errors"
 	"io"
 	"log/slog"
 	"net/http"
@@ -12,569 +15,522 @@ import (
 	"github.com/Sreenivas-Sadhu-Prabhakara/downstream/backend/domain"
 )
 
-// quietLogger keeps the expected-failure tests from printing to the test log.
-func quietLogger() *slog.Logger {
-	return slog.New(slog.NewTextHandler(io.Discard, nil))
+// newServer wires the handlers onto a store that is a map, with the logger
+// pointed at nothing so a deliberate 500 does not print a stack of noise.
+func newServer(t *testing.T) (http.Handler, *fakeStore) {
+	t.Helper()
+	fs := newFakeStore(t)
+	quiet := slog.New(slog.NewTextHandler(io.Discard, nil))
+	return NewServer(fs, WithLogger(quiet)), fs
 }
 
-// newTestServer builds a server over a fresh in-memory store.
-func newTestServer(t *testing.T) http.Handler {
+func do(t *testing.T, h http.Handler, method, path string, body any) *httptest.ResponseRecorder {
 	t.Helper()
-	return NewServer(newFakeStore(), WithLogger(quietLogger()))
-}
-
-// newTestServerWithStore also hands back the store, for the tests that need to
-// look at what the handler wrote or to bend the fixture.
-func newTestServerWithStore(t *testing.T) (http.Handler, *fakeStore) {
-	t.Helper()
-	store := newFakeStore()
-	return NewServer(store, WithLogger(quietLogger())), store
-}
-
-func do(t *testing.T, srv http.Handler, method, target, body string) *httptest.ResponseRecorder {
-	t.Helper()
-	var req *http.Request
-	if body == "" {
-		req = httptest.NewRequest(method, target, nil)
-	} else {
-		req = httptest.NewRequest(method, target, strings.NewReader(body))
+	var reader io.Reader
+	switch v := body.(type) {
+	case nil:
+		reader = nil
+	case string:
+		reader = strings.NewReader(v)
+	default:
+		encoded, err := json.Marshal(v)
+		if err != nil {
+			t.Fatalf("encode the request: %v", err)
+		}
+		reader = bytes.NewReader(encoded)
+	}
+	req := httptest.NewRequest(method, path, reader)
+	if reader != nil {
 		req.Header.Set("Content-Type", "application/json")
 	}
 	rec := httptest.NewRecorder()
-	srv.ServeHTTP(rec, req)
+	h.ServeHTTP(rec, req)
 	return rec
 }
 
-func decode[T any](t *testing.T, rec *httptest.ResponseRecorder) T {
+func decode(t *testing.T, rec *httptest.ResponseRecorder, into any) {
 	t.Helper()
-	var out T
-	if err := json.Unmarshal(rec.Body.Bytes(), &out); err != nil {
-		t.Fatalf("decode %s: %v", rec.Body.String(), err)
+	if ct := rec.Header().Get("Content-Type"); !strings.HasPrefix(ct, "application/json") {
+		t.Fatalf("the response is %q, want JSON", ct)
 	}
-	return out
+	if err := json.Unmarshal(rec.Body.Bytes(), into); err != nil {
+		t.Fatalf("decode the response %q: %v", rec.Body.String(), err)
+	}
 }
 
-// fieldErrors reads the {"errors":{...}} body every non-2xx response carries.
+// fieldErrors reads the {"errors":{"field":"message"}} envelope every failure
+// uses.
 func fieldErrors(t *testing.T, rec *httptest.ResponseRecorder) map[string]string {
 	t.Helper()
-	body := decode[struct {
+	var body struct {
 		Errors map[string]string `json:"errors"`
-	}](t, rec)
+	}
+	decode(t, rec, &body)
 	if len(body.Errors) == 0 {
-		t.Fatalf("an error response carried no field errors: %s", rec.Body.String())
+		t.Fatalf("a failure came back with no field errors: %s", rec.Body.String())
 	}
 	return body.Errors
 }
 
-func requireStatus(t *testing.T, rec *httptest.ResponseRecorder, want int) {
-	t.Helper()
-	if rec.Code != want {
-		t.Fatalf("status %d, want %d; body %s", rec.Code, want, rec.Body.String())
-	}
-	if ct := rec.Header().Get("Content-Type"); !strings.HasPrefix(ct, "application/json") {
-		t.Fatalf("content type %q, want JSON", ct)
-	}
+func sampleBase64() string {
+	return base64.StdEncoding.EncodeToString(domain.SampleWorkbook())
 }
-
-// --- health and routing ----------------------------------------------------
 
 func TestHealth(t *testing.T) {
-	srv := newTestServer(t)
-	requireStatus(t, do(t, srv, http.MethodGet, "/api/health", ""), http.StatusOK)
+	h, _ := newServer(t)
+	rec := do(t, h, http.MethodGet, "/api/health", nil)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("status %d, want 200", rec.Code)
+	}
 }
 
-func TestUnknownAPIPathIs404JSON(t *testing.T) {
-	srv := newTestServer(t)
-	rec := do(t, srv, http.MethodGet, "/api/nothing-here", "")
-	requireStatus(t, rec, http.StatusNotFound)
+func TestListConstructs_CarriesProvenanceAndTheScalesItUses(t *testing.T) {
+	h, _ := newServer(t)
+	rec := do(t, h, http.MethodGet, "/api/constructs", nil)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("status %d, want 200: %s", rec.Code, rec.Body.String())
+	}
+	var body struct {
+		Constructs []constructDTO `json:"constructs"`
+	}
+	decode(t, rec, &body)
+	if len(body.Constructs) == 0 {
+		t.Fatal("the corpus came back empty")
+	}
+	for _, c := range body.Constructs {
+		if c.Source != string(domain.SourceSeed) || !c.IsDefault {
+			t.Errorf("%s comes back as %q; a freshly seeded row is an untouched default", c.Code, c.Source)
+		}
+		if c.TierLabel == "" || c.DispositionLabel == "" {
+			t.Errorf("%s comes back with a bare number and no words for it", c.Code)
+		}
+		if c.Disposition == string(domain.DispositionFollowed) && c.Switchable {
+			t.Errorf("%s is followed, so it cannot be switched off, and the response says it can", c.Code)
+		}
+	}
+}
+
+func TestUpdateConstruct_MarksTheRowAsTheUsersOwn(t *testing.T) {
+	h, _ := newServer(t)
+	rec := do(t, h, http.MethodPut, "/api/constructs/"+domain.ConstructIndirect, constructUpdateRequest{
+		Title:      "INDIRECT, which we never allow in a model",
+		Tier:       1,
+		LeavesOpen: "Everything: we do not let this into a workbook at all.",
+		Guidance:   "Rewrite the formula without it.",
+	})
+	if rec.Code != http.StatusOK {
+		t.Fatalf("status %d, want 200: %s", rec.Code, rec.Body.String())
+	}
+	var got constructDTO
+	decode(t, rec, &got)
+	if got.Source != string(domain.SourceUser) || got.IsDefault {
+		t.Errorf("after a write the row is %q, want the user's own", got.Source)
+	}
+	if got.Tier != 1 {
+		t.Errorf("the tier came back as %d, want 1", got.Tier)
+	}
+}
+
+// The disposition is not a field a client can send. A row that said "followed"
+// while no code follows it would make the report claim a chain it never walked,
+// so the request shape has no way to say it and an attempt to is refused.
+func TestUpdateConstruct_RefusesToLetAClientSetTheDisposition(t *testing.T) {
+	h, _ := newServer(t)
+	rec := do(t, h, http.MethodPut, "/api/constructs/"+domain.ConstructIndirect,
+		`{"title":"x","tier":1,"leavesOpen":"y","guidance":"z","disposition":"followed"}`)
+	if rec.Code != http.StatusBadRequest {
+		t.Fatalf("status %d, want 400: %s", rec.Code, rec.Body.String())
+	}
+	if _, ok := fieldErrors(t, rec)["body"]; !ok {
+		t.Errorf("the rejection does not name the body: %s", rec.Body.String())
+	}
+}
+
+func TestUpdateConstruct_RejectsBadInputWithTheFieldThatWasWrong(t *testing.T) {
+	tests := []struct {
+		name  string
+		body  any
+		field string
+	}{
+		{"no title", constructUpdateRequest{Title: "  ", Tier: 1, LeavesOpen: "x", Guidance: "y"}, "title"},
+		{"a tier outside the scale", constructUpdateRequest{Title: "x", Tier: 9, LeavesOpen: "x", Guidance: "y"}, "tier"},
+		{"nothing said about what it leaves open", constructUpdateRequest{Title: "x", Tier: 1, LeavesOpen: "", Guidance: "y"}, "leavesOpen"},
+		{"no guidance", constructUpdateRequest{Title: "x", Tier: 1, LeavesOpen: "x", Guidance: ""}, "guidance"},
+		{"a title longer than the column", constructUpdateRequest{
+			Title: strings.Repeat("x", domain.MaxConstructTitleChars+1), Tier: 1, LeavesOpen: "x", Guidance: "y"}, "title"},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			h, _ := newServer(t)
+			rec := do(t, h, http.MethodPut, "/api/constructs/"+domain.ConstructIndirect, tc.body)
+			if rec.Code != http.StatusBadRequest {
+				t.Fatalf("status %d, want 400: %s", rec.Code, rec.Body.String())
+			}
+			if _, ok := fieldErrors(t, rec)[tc.field]; !ok {
+				t.Errorf("the rejection does not name %s: %s", tc.field, rec.Body.String())
+			}
+		})
+	}
+}
+
+func TestSetConstructActive_RefusesToSwitchOffAConstructTheChainRunsThrough(t *testing.T) {
+	h, _ := newServer(t)
+
+	rec := do(t, h, http.MethodPut, "/api/constructs/"+domain.ConstructCellFormula+"/active",
+		activeRequest{Active: false})
+	if rec.Code != http.StatusBadRequest {
+		t.Fatalf("status %d, want 400: %s", rec.Code, rec.Body.String())
+	}
+	if _, ok := fieldErrors(t, rec)["active"]; !ok {
+		t.Errorf("the rejection does not name the field: %s", rec.Body.String())
+	}
+
+	// A construct that is declined or is an end point can be switched off.
+	rec = do(t, h, http.MethodPut, "/api/constructs/"+domain.ConstructConditionalFormat+"/active",
+		activeRequest{Active: false})
+	if rec.Code != http.StatusOK {
+		t.Fatalf("switching off an end point gave %d: %s", rec.Code, rec.Body.String())
+	}
+	var got constructDTO
+	decode(t, rec, &got)
+	if got.Active {
+		t.Error("the row came back still in use")
+	}
+	if got.Source != string(domain.SourceUser) {
+		t.Errorf("switching a row off left it as %q, want the user's own", got.Source)
+	}
+}
+
+func TestUpdateSetting_RejectsAValueTheAppCouldNotHonour(t *testing.T) {
+	h, _ := newServer(t)
+	tests := []struct {
+		name  string
+		key   string
+		value int64
+	}{
+		{"zero", domain.SettingMaxDepth, 0},
+		{"negative", domain.SettingMaxFindings, -1},
+		{"a workbook bigger than the app will ever read", domain.SettingMaxWorkbookBytes, domain.MaxWorkbookBytes + 1},
+		{"more steps than the trace will walk", domain.SettingMaxDepth, 100000},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			rec := do(t, h, http.MethodPut, "/api/settings/"+tc.key, settingUpdateRequest{ValueInt: tc.value})
+			if rec.Code != http.StatusBadRequest {
+				t.Fatalf("status %d, want 400: %s", rec.Code, rec.Body.String())
+			}
+			if _, ok := fieldErrors(t, rec)["valueInt"]; !ok {
+				t.Errorf("the rejection does not name valueInt: %s", rec.Body.String())
+			}
+		})
+	}
+}
+
+func TestTracePreview_AnswersTheQuestionAndKeepsNothing(t *testing.T) {
+	h, fs := newServer(t)
+	rec := do(t, h, http.MethodPost, "/api/traces/preview", tracePreviewRequest{
+		WorkbookName:   domain.SampleWorkbookName,
+		WorkbookBase64: sampleBase64(),
+		Selection:      domain.SampleSelection,
+	})
+	if rec.Code != http.StatusOK {
+		t.Fatalf("status %d, want 200: %s", rec.Code, rec.Body.String())
+	}
+	var rep reportDTO
+	decode(t, rec, &rep)
+
+	if len(rep.Downstream) != 13 {
+		t.Errorf("the preview found %d formulas downstream, want 13", len(rep.Downstream))
+	}
+	if len(rep.Terminals) != 8 {
+		t.Errorf("the preview found %d end points, want 8", len(rep.Terminals))
+	}
+	if len(rep.Unfollowed) != 13 || rep.HiddenCount != 12 {
+		t.Errorf("the preview found %d constructs it could not follow, %d of them hiding; want 13 and 12",
+			len(rep.Unfollowed), rep.HiddenCount)
+	}
+	if rep.Complete {
+		t.Error("a report with twelve hidden constructs in it calls itself complete")
+	}
+	if len(rep.Sheets) != 3 {
+		t.Errorf("the preview named %d sheets, want 3", len(rep.Sheets))
+	}
+	for _, f := range rep.Unfollowed {
+		if f.LeavesOpen == "" {
+			t.Errorf("%s came back without saying what it leaves open", f.ConstructCode)
+		}
+	}
+
+	fs.mu.Lock()
+	saved := len(fs.traces)
+	fs.mu.Unlock()
+	if saved != 0 {
+		t.Errorf("a preview saved %d traces; a preview is a question, not a record", saved)
+	}
+}
+
+func TestTracePreview_RejectsWhatItCannotRead(t *testing.T) {
+	tests := []struct {
+		name  string
+		body  tracePreviewRequest
+		field string
+	}{
+		{
+			"no workbook",
+			tracePreviewRequest{WorkbookName: "a.xlsx", WorkbookBase64: "", Selection: "Inputs!C4"},
+			"workbookBase64",
+		},
+		{
+			"not base64",
+			tracePreviewRequest{WorkbookName: "a.xlsx", WorkbookBase64: "!!! not base64 !!!", Selection: "Inputs!C4"},
+			"workbookBase64",
+		},
+		{
+			"base64 of something that is not a workbook",
+			tracePreviewRequest{WorkbookName: "a.xlsx",
+				WorkbookBase64: base64.StdEncoding.EncodeToString([]byte("hello")), Selection: "Inputs!C4"},
+			"workbookBase64",
+		},
+		{
+			"no name for the workbook",
+			tracePreviewRequest{WorkbookName: " ", WorkbookBase64: sampleBase64(), Selection: "Inputs!C4"},
+			"workbookName",
+		},
+		{
+			"a selection naming no sheet",
+			tracePreviewRequest{WorkbookName: "a.xlsx", WorkbookBase64: sampleBase64(), Selection: "C4"},
+			"selection",
+		},
+		{
+			"a selection on a sheet that is not there",
+			tracePreviewRequest{WorkbookName: "a.xlsx", WorkbookBase64: sampleBase64(), Selection: "Ledger!C4"},
+			"selection",
+		},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			h, _ := newServer(t)
+			rec := do(t, h, http.MethodPost, "/api/traces/preview", tc.body)
+			if rec.Code != http.StatusBadRequest {
+				t.Fatalf("status %d, want 400: %s", rec.Code, rec.Body.String())
+			}
+			if _, ok := fieldErrors(t, rec)[tc.field]; !ok {
+				t.Errorf("the rejection does not name %s: %s", tc.field, rec.Body.String())
+			}
+		})
+	}
+}
+
+func TestCreateTrace_SavesTheAnswerAndReadsItBack(t *testing.T) {
+	h, _ := newServer(t)
+	rec := do(t, h, http.MethodPost, "/api/traces", createTraceRequest{
+		Reference: "TRACE-0001", Title: "Before I change the input",
+		WorkbookName: domain.SampleWorkbookName, WorkbookBase64: sampleBase64(),
+		Selection: domain.SampleSelection, TracedOn: "2026-03-02",
+	})
+	if rec.Code != http.StatusCreated {
+		t.Fatalf("status %d, want 201: %s", rec.Code, rec.Body.String())
+	}
+	var saved traceDTO
+	decode(t, rec, &saved)
+	if saved.ID == 0 {
+		t.Fatal("the saved trace came back with no id")
+	}
+	if saved.IsSample {
+		t.Error("a trace of somebody's own workbook came back marked as a sample")
+	}
+	if len(saved.Findings) == 0 {
+		t.Fatal("the saved trace carries no findings")
+	}
+
+	read := do(t, h, http.MethodGet, "/api/traces/1", nil)
+	if read.Code != http.StatusOK {
+		t.Fatalf("read back gave %d: %s", read.Code, read.Body.String())
+	}
+	var got traceDTO
+	decode(t, read, &got)
+	if got.Reference != "TRACE-0001" || got.Selection != domain.SampleSelection {
+		t.Errorf("read back %+v", got)
+	}
+	if got.DownstreamCount != 13 || got.UnfollowedCount != 13 || got.TerminalCount != 8 {
+		t.Errorf("the stored counts are %d/%d/%d, want 13/13/8",
+			got.DownstreamCount, got.UnfollowedCount, got.TerminalCount)
+	}
+}
+
+func TestCreateTrace_RefusesTheSampleMarkerForARealTrace(t *testing.T) {
+	h, _ := newServer(t)
+	rec := do(t, h, http.MethodPost, "/api/traces", createTraceRequest{
+		Reference: domain.SampleReferencePrefix + "9999", Title: "Mine",
+		WorkbookName: domain.SampleWorkbookName, WorkbookBase64: sampleBase64(),
+		Selection: domain.SampleSelection, TracedOn: "2026-03-02",
+	})
+	if rec.Code != http.StatusBadRequest {
+		t.Fatalf("status %d, want 400: %s", rec.Code, rec.Body.String())
+	}
+	if _, ok := fieldErrors(t, rec)["reference"]; !ok {
+		t.Errorf("the rejection does not name the reference: %s", rec.Body.String())
+	}
+}
+
+func TestCreateTrace_RejectsADateThatIsNotADate(t *testing.T) {
+	h, _ := newServer(t)
+	for _, date := range []string{"", "2026-13-01", "02/03/2026", "2026-02-30", "2026-2-3"} {
+		rec := do(t, h, http.MethodPost, "/api/traces", createTraceRequest{
+			Reference: "TRACE-0002", Title: "Mine", WorkbookName: domain.SampleWorkbookName,
+			WorkbookBase64: sampleBase64(), Selection: domain.SampleSelection, TracedOn: date,
+		})
+		if rec.Code != http.StatusBadRequest {
+			t.Errorf("%q gave %d, want 400", date, rec.Code)
+			continue
+		}
+		if _, ok := fieldErrors(t, rec)["tracedOn"]; !ok {
+			t.Errorf("%q: the rejection does not name tracedOn: %s", date, rec.Body.String())
+		}
+	}
+}
+
+func TestCreateTrace_DuplicateReferenceIsAConflict(t *testing.T) {
+	h, _ := newServer(t)
+	req := createTraceRequest{
+		Reference: "TRACE-0001", Title: "Mine", WorkbookName: domain.SampleWorkbookName,
+		WorkbookBase64: sampleBase64(), Selection: domain.SampleSelection, TracedOn: "2026-03-02",
+	}
+	if rec := do(t, h, http.MethodPost, "/api/traces", req); rec.Code != http.StatusCreated {
+		t.Fatalf("first save gave %d: %s", rec.Code, rec.Body.String())
+	}
+	rec := do(t, h, http.MethodPost, "/api/traces", req)
+	if rec.Code != http.StatusConflict {
+		t.Fatalf("the second save gave %d, want 409: %s", rec.Code, rec.Body.String())
+	}
+	if _, ok := fieldErrors(t, rec)["reference"]; !ok {
+		t.Errorf("the conflict does not name the reference: %s", rec.Body.String())
+	}
+}
+
+// A misspelled field is told it was misspelled rather than silently ignored.
+// A client sending "leaveOpen" for "leavesOpen" should hear about it, not have
+// the sentence blanked.
+func TestUnknownFieldsAreRejected(t *testing.T) {
+	h, _ := newServer(t)
+	tests := []struct {
+		path string
+		body string
+	}{
+		{"/api/settings/" + domain.SettingMaxDepth, `{"valueInt": 10, "note": "why"}`},
+		{"/api/constructs/" + domain.ConstructIndirect,
+			`{"title":"x","tier":1,"leaveOpen":"y","guidance":"z"}`},
+	}
+	for _, tc := range tests {
+		rec := do(t, h, http.MethodPut, tc.path, tc.body)
+		if rec.Code != http.StatusBadRequest {
+			t.Errorf("%s gave %d, want 400: %s", tc.path, rec.Code, rec.Body.String())
+			continue
+		}
+		if _, ok := fieldErrors(t, rec)["body"]; !ok {
+			t.Errorf("%s: the rejection does not name the body: %s", tc.path, rec.Body.String())
+		}
+	}
+}
+
+// What DisallowUnknownFields does NOT do, written down here because it is
+// surprising and because a reader of these tests should not have to discover it
+// the hard way: Go matches a JSON key to a struct field case-insensitively, so
+// "valueint" is not an unknown field, it is ValueInt. Nothing here can tell the
+// two apart, and this test records the behaviour rather than claiming a
+// protection the code does not have.
+func TestAKeyDifferingOnlyInCaseIsNotAnUnknownField(t *testing.T) {
+	h, _ := newServer(t)
+	rec := do(t, h, http.MethodPut, "/api/settings/"+domain.SettingMaxDepth, `{"valueint": 11}`)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("status %d, want 200: %s", rec.Code, rec.Body.String())
+	}
+	var got settingDTO
+	decode(t, rec, &got)
+	if got.ValueInt != 11 {
+		t.Errorf("the value came back as %d, want 11", got.ValueInt)
+	}
+}
+
+func TestMoreThanOneJSONObjectIsRejected(t *testing.T) {
+	h, _ := newServer(t)
+	rec := do(t, h, http.MethodPut, "/api/settings/"+domain.SettingMaxDepth,
+		`{"valueInt": 10}{"valueInt": 11}`)
+	if rec.Code != http.StatusBadRequest {
+		t.Fatalf("status %d, want 400: %s", rec.Code, rec.Body.String())
+	}
+}
+
+func TestMissingRowsAreFourOhFourInJSON(t *testing.T) {
+	h, _ := newServer(t)
+	for _, path := range []string{"/api/constructs/NO-SUCH-CODE", "/api/traces/9999"} {
+		rec := do(t, h, http.MethodGet, path, nil)
+		if rec.Code != http.StatusNotFound {
+			t.Errorf("%s gave %d, want 404", path, rec.Code)
+			continue
+		}
+		fieldErrors(t, rec)
+	}
+}
+
+// The router's own failures are answered in JSON too. A client that parses every
+// response as JSON must not be handed "404 page not found" in plain text.
+func TestRouterFailuresAreJSON(t *testing.T) {
+	h, _ := newServer(t)
+
+	rec := do(t, h, http.MethodGet, "/api/nothing-here", nil)
+	if rec.Code != http.StatusNotFound {
+		t.Fatalf("an unknown path gave %d, want 404", rec.Code)
+	}
+	fieldErrors(t, rec)
+
+	rec = do(t, h, http.MethodDelete, "/api/constructs", nil)
+	if rec.Code != http.StatusMethodNotAllowed {
+		t.Fatalf("a method that is not allowed gave %d, want 405", rec.Code)
+	}
 	fieldErrors(t, rec)
 }
 
-func TestWrongMethodIsRejected(t *testing.T) {
-	srv := newTestServer(t)
-	rec := do(t, srv, http.MethodDelete, "/api/rates/labour_hour", "")
-	if rec.Code != http.StatusMethodNotAllowed {
-		t.Fatalf("status %d, want 405; body %s", rec.Code, rec.Body.String())
-	}
-}
-
-// --- the rate card ---------------------------------------------------------
-
-// The API exposes provenance because the screen has to show it: a shopkeeper
-// must be able to tell a shipped default from their own figure.
-func TestListRates_ExposesProvenanceAndHidesRetiredRates(t *testing.T) {
-	srv := newTestServer(t)
-
-	rec := do(t, srv, http.MethodGet, "/api/rates", "")
-	requireStatus(t, rec, http.StatusOK)
-	body := decode[struct {
-		Rates []rateDTO `json:"rates"`
-	}](t, rec)
-
-	if len(body.Rates) == 0 {
-		t.Fatal("no rates were returned")
-	}
-	for _, r := range body.Rates {
-		if r.Code == "retired_rate" {
-			t.Fatal("a retired rate was listed without being asked for")
-		}
-		if r.Source != string(domain.SourceSeed) && r.Source != string(domain.SourceUser) {
-			t.Fatalf("rate %s has source %q", r.Code, r.Source)
-		}
-		if r.IsDefault != (r.Source == string(domain.SourceSeed)) {
-			t.Fatalf("rate %s: isDefault %v disagrees with source %q", r.Code, r.IsDefault, r.Source)
-		}
-	}
-
-	withRetired := do(t, srv, http.MethodGet, "/api/rates?includeRetired=true", "")
-	requireStatus(t, withRetired, http.StatusOK)
-	all := decode[struct {
-		Rates []rateDTO `json:"rates"`
-	}](t, withRetired)
-	if len(all.Rates) != len(body.Rates)+1 {
-		t.Fatalf("asking for retired rates gave %d, active gave %d", len(all.Rates), len(body.Rates))
-	}
-}
-
-func TestUpdateRate_HappyPathFlipsProvenance(t *testing.T) {
-	srv, store := newTestServerWithStore(t)
-	rec := do(t, srv, http.MethodPut, "/api/rates/labour_hour", `{
-		"label":"Labour, per hour","unit":"hour","ratePaise":30000,
-		"minQtyMilli":1000,"stepQtyMilli":500,"maxQtyMilli":12000}`)
-	requireStatus(t, rec, http.StatusOK)
-
-	got := decode[rateDTO](t, rec)
-	if got.RatePaise != 30000 {
-		t.Fatalf("ratePaise = %d, want 30000", got.RatePaise)
-	}
-	if got.RateDisplay != "300.00" {
-		t.Fatalf("rateDisplay = %q, want %q", got.RateDisplay, "300.00")
-	}
-	if got.Source != string(domain.SourceUser) || got.IsDefault {
-		t.Fatalf("after an edit the row is %q (isDefault %v), want the user's", got.Source, got.IsDefault)
-	}
-	if store.rates["labour_hour"].Source != domain.SourceUser {
-		t.Fatal("the store was not asked to mark the row as the user's")
-	}
-}
-
-func TestUpdateRate_RejectsBadInput(t *testing.T) {
-	tests := []struct {
-		name      string
-		body      string
-		wantField string
-	}{
-		{
-			"an unknown field is a misspelling, not something to ignore",
-			`{"label":"x","unit":"hour","ratePaise":1,"minQtyMilli":0,"stepQtyMilli":500,"maxQtyMilli":1000,"ratePase":9}`,
-			"body",
-		},
-		{"malformed JSON", `{not json`, "body"},
-		{"two JSON objects in one body", `{"label":"x"} {"label":"y"}`, "body"},
-		{
-			"a missing field",
-			`{"unit":"hour","ratePaise":1,"minQtyMilli":0,"stepQtyMilli":500,"maxQtyMilli":1000}`,
-			"label",
-		},
-		{
-			"an empty label",
-			`{"label":"","unit":"hour","ratePaise":1,"minQtyMilli":0,"stepQtyMilli":500,"maxQtyMilli":1000}`,
-			"label",
-		},
-		{
-			"a negative rate",
-			`{"label":"x","unit":"hour","ratePaise":-1,"minQtyMilli":0,"stepQtyMilli":500,"maxQtyMilli":1000}`,
-			"ratePaise",
-		},
-		{
-			"a zero billing step",
-			`{"label":"x","unit":"hour","ratePaise":1,"minQtyMilli":0,"stepQtyMilli":0,"maxQtyMilli":1000}`,
-			"stepQtyMilli",
-		},
-		{
-			"a maximum below the minimum",
-			`{"label":"x","unit":"hour","ratePaise":1,"minQtyMilli":5000,"stepQtyMilli":500,"maxQtyMilli":1000}`,
-			"maxQtyMilli",
-		},
-	}
-	for _, tc := range tests {
-		t.Run(tc.name, func(t *testing.T) {
-			srv := newTestServer(t)
-			rec := do(t, srv, http.MethodPut, "/api/rates/labour_hour", tc.body)
-			requireStatus(t, rec, http.StatusBadRequest)
-			if _, named := fieldErrors(t, rec)[tc.wantField]; !named {
-				t.Fatalf("expected a rejection naming %q, got %s", tc.wantField, rec.Body.String())
-			}
-		})
-	}
-}
-
-func TestUpdateRate_UnknownCodeIs404(t *testing.T) {
-	srv := newTestServer(t)
-	rec := do(t, srv, http.MethodPut, "/api/rates/no_such_rate", `{
-		"label":"x","unit":"hour","ratePaise":1,
-		"minQtyMilli":0,"stepQtyMilli":500,"maxQtyMilli":1000}`)
-	requireStatus(t, rec, http.StatusNotFound)
-}
-
-func TestSetRateActive(t *testing.T) {
-	srv := newTestServer(t)
-	rec := do(t, srv, http.MethodPut, "/api/rates/labour_hour/active", `{"active":false}`)
-	requireStatus(t, rec, http.StatusOK)
-	if got := decode[rateDTO](t, rec); got.Active {
-		t.Fatal("the rate was not retired")
-	}
-
-	missing := do(t, srv, http.MethodPut, "/api/rates/labour_hour/active", `{}`)
-	requireStatus(t, missing, http.StatusBadRequest)
-	if _, named := fieldErrors(t, missing)["active"]; !named {
-		t.Fatalf("expected a rejection naming active, got %s", missing.Body.String())
-	}
-}
-
-// --- settings --------------------------------------------------------------
-
-func TestSettings(t *testing.T) {
-	srv := newTestServer(t)
-
-	rec := do(t, srv, http.MethodGet, "/api/settings", "")
-	requireStatus(t, rec, http.StatusOK)
-	listed := decode[struct {
-		Settings []settingDTO `json:"settings"`
-	}](t, rec)
-	if len(listed.Settings) == 0 {
-		t.Fatal("no settings were returned")
-	}
-	for _, s := range listed.Settings {
-		if s.IsDefault != (s.Source == string(domain.SourceSeed)) {
-			t.Fatalf("setting %s: isDefault %v disagrees with source %q", s.Key, s.IsDefault, s.Source)
-		}
-	}
-
-	updated := do(t, srv, http.MethodPut, "/api/settings/minimum_job_charge_paise", `{"valueInt":75000}`)
-	requireStatus(t, updated, http.StatusOK)
-	got := decode[settingDTO](t, updated)
-	if got.ValueInt != 75000 || got.Source != string(domain.SourceUser) {
-		t.Fatalf("after an edit: %+v", got)
-	}
-
-	negative := do(t, srv, http.MethodPut, "/api/settings/minimum_job_charge_paise", `{"valueInt":-1}`)
-	requireStatus(t, negative, http.StatusBadRequest)
-
-	unknown := do(t, srv, http.MethodPut, "/api/settings/no_such_setting", `{"valueInt":1}`)
-	requireStatus(t, unknown, http.StatusNotFound)
-}
-
-// --- pricing ---------------------------------------------------------------
-
-// The figures asserted here are the ones db/seed/demo.sql stores for DEMO-0001.
-func TestEstimate_HappyPath(t *testing.T) {
-	srv := newTestServer(t)
-	rec := do(t, srv, http.MethodPost, "/api/quotes/estimate", `{
-		"jobDate":"2026-01-06",
-		"lines":[
-			{"rateCode":"material_sheet","description":"Sample line","quantityMilli":3000},
-			{"rateCode":"labour_hour","description":"Sample line","quantityMilli":4500},
-			{"rateCode":"edge_finish_ft","description":"Sample line","quantityMilli":18000}
-		]}`)
-	requireStatus(t, rec, http.StatusOK)
-
-	q := decode[quoteDTO](t, rec)
-	if !q.OK {
-		t.Fatalf("no price was returned: %q", q.Note)
-	}
-	if q.SubtotalPaise != 544500 || q.TotalPaise != 544500 {
-		t.Fatalf("subtotal %d, total %d; want 544500 and 544500", q.SubtotalPaise, q.TotalPaise)
-	}
-	if q.TotalDisplay != "5,445.00" {
-		t.Fatalf("totalDisplay = %q, want %q", q.TotalDisplay, "5,445.00")
-	}
-	if q.ValidUntil != "2026-02-05" {
-		t.Fatalf("validUntil = %q, want %q", q.ValidUntil, "2026-02-05")
-	}
-	if q.MinimumApplied {
-		t.Error("the minimum charge was applied to a job well above it")
-	}
-	if len(q.Lines) != 3 {
-		t.Fatalf("got %d lines, want 3", len(q.Lines))
-	}
-}
-
-// A quantity that hit a boundary must arrive at the screen flagged, not as an
-// ordinary number.
-func TestEstimate_ReportsQuantityAdjustments(t *testing.T) {
-	srv := newTestServer(t)
-	rec := do(t, srv, http.MethodPost, "/api/quotes/estimate", `{
-		"jobDate":"2026-01-13",
-		"lines":[
-			{"rateCode":"labour_hour","quantityMilli":2200},
-			{"rateCode":"labour_hour","quantityMilli":200},
-			{"rateCode":"labour_hour","quantityMilli":99000}
-		]}`)
-	requireStatus(t, rec, http.StatusOK)
-	q := decode[quoteDTO](t, rec)
-
-	rounded, minimum, clamped := q.Lines[0], q.Lines[1], q.Lines[2]
-	if !rounded.RoundedUpToStep || rounded.BilledQuantityMilli != 2500 || rounded.BilledDisplay != "2.500" {
-		t.Errorf("step rounding was not reported: %+v", rounded)
-	}
-	if !minimum.MinimumApplied || minimum.BilledQuantityMilli != 1000 {
-		t.Errorf("the minimum was not reported: %+v", minimum)
-	}
-	if !clamped.ClampedAtMaximum || clamped.BilledQuantityMilli != 12000 {
-		t.Errorf("the clamp at the maximum was not reported: %+v", clamped)
-	}
-}
-
-// Nothing billable gets the neutral wording and no figure, not the minimum
-// charge dressed up as a price.
-func TestEstimate_NothingBillableIsNeutral(t *testing.T) {
-	srv, store := newTestServerWithStore(t)
-	dead := store.rates["labour_hour"]
-	dead.Code = "dead_rate"
-	dead.MinQtyMilli, dead.MaxQtyMilli = 0, 0
-	store.rates["dead_rate"] = dead
-
-	rec := do(t, srv, http.MethodPost, "/api/quotes/estimate",
-		`{"jobDate":"2026-01-06","lines":[{"rateCode":"dead_rate","quantityMilli":5000}]}`)
-	requireStatus(t, rec, http.StatusOK)
-
-	q := decode[quoteDTO](t, rec)
-	if q.OK {
-		t.Fatal("a price was computed for a job with nothing billable on it")
-	}
-	if q.TotalPaise != 0 || q.MinimumApplied {
-		t.Fatalf("total %d, minimumApplied %v; want no figure at all", q.TotalPaise, q.MinimumApplied)
-	}
-	if q.Note == "" {
-		t.Fatal("no neutral wording was returned in place of a price")
-	}
-}
-
-func TestEstimate_RejectsBadInput(t *testing.T) {
-	tests := []struct {
-		name      string
-		body      string
-		wantField string
-	}{
-		{"a date with the right shape that is not a date",
-			`{"jobDate":"2026-13-01","lines":[{"rateCode":"labour_hour","quantityMilli":1000}]}`, "jobDate"},
-		{"the thirty-first of April",
-			`{"jobDate":"2026-04-31","lines":[{"rateCode":"labour_hour","quantityMilli":1000}]}`, "jobDate"},
-		{"no date at all",
-			`{"lines":[{"rateCode":"labour_hour","quantityMilli":1000}]}`, "jobDate"},
-		{"no lines", `{"jobDate":"2026-01-06","lines":[]}`, "lines"},
-		{"a rate that is not on the rate card",
-			`{"jobDate":"2026-01-06","lines":[{"rateCode":"nonsense","quantityMilli":1000}]}`, "lines[0].rateCode"},
-		{"a rate that has been retired",
-			`{"jobDate":"2026-01-06","lines":[{"rateCode":"retired_rate","quantityMilli":1000}]}`, "lines[0].rateCode"},
-		{"a zero quantity",
-			`{"jobDate":"2026-01-06","lines":[{"rateCode":"labour_hour","quantityMilli":0}]}`, "lines[0].quantityMilli"},
-		{"a negative quantity",
-			`{"jobDate":"2026-01-06","lines":[{"rateCode":"labour_hour","quantityMilli":-5}]}`, "lines[0].quantityMilli"},
-		{"an absurd quantity",
-			`{"jobDate":"2026-01-06","lines":[{"rateCode":"labour_hour","quantityMilli":9999999999999}]}`, "lines[0].quantityMilli"},
-		{"a misspelled field",
-			`{"jobDate":"2026-01-06","lines":[{"rateCode":"labour_hour","quantityMili":1000}]}`, "body"},
-	}
-	for _, tc := range tests {
-		t.Run(tc.name, func(t *testing.T) {
-			srv := newTestServer(t)
-			rec := do(t, srv, http.MethodPost, "/api/quotes/estimate", tc.body)
-			requireStatus(t, rec, http.StatusBadRequest)
-			if _, named := fieldErrors(t, rec)[tc.wantField]; !named {
-				t.Fatalf("expected a rejection naming %q, got %s", tc.wantField, rec.Body.String())
-			}
-		})
-	}
-}
-
-// --- jobs ------------------------------------------------------------------
-
-func TestCreateAndReadJob(t *testing.T) {
-	srv := newTestServer(t)
-	const body = `{
-		"reference":"JOB-0001","title":"A gate","customer":"A customer",
-		"jobDate":"2026-01-09","notes":"",
-		"lines":[{"rateCode":"labour_hour","description":"Fitting","quantityMilli":1000}]}`
-
-	rec := do(t, srv, http.MethodPost, "/api/jobs", body)
-	requireStatus(t, rec, http.StatusCreated)
-	created := decode[jobDTO](t, rec)
-
-	// One line at Rs 250.00 is under the Rs 500.00 minimum, so the job is
-	// charged at the minimum. These are DEMO-0002's figures.
-	if created.SubtotalPaise != 25000 || created.TotalPaise != 50000 || !created.MinimumApplied {
-		t.Fatalf("subtotal %d, total %d, minimumApplied %v; want 25000, 50000, true",
-			created.SubtotalPaise, created.TotalPaise, created.MinimumApplied)
-	}
-	if created.TotalDisplay != "500.00" {
-		t.Fatalf("totalDisplay = %q, want %q", created.TotalDisplay, "500.00")
-	}
-	if created.ValidUntil != "2026-02-08" {
-		t.Fatalf("validUntil = %q, want %q", created.ValidUntil, "2026-02-08")
-	}
-	if created.Source != string(domain.SourceUser) {
-		t.Fatalf("a saved job is %q, want the user's", created.Source)
-	}
-
-	got := do(t, srv, http.MethodGet, "/api/jobs/"+itoa(created.ID), "")
-	requireStatus(t, got, http.StatusOK)
-	if read := decode[jobDTO](t, got); read.Reference != created.Reference || read.TotalPaise != created.TotalPaise {
-		t.Fatalf("round trip lost the job: %+v", read)
-	}
-
-	list := do(t, srv, http.MethodGet, "/api/jobs", "")
-	requireStatus(t, list, http.StatusOK)
-	listed := decode[struct {
-		Jobs []jobDTO `json:"jobs"`
-	}](t, list)
-	if len(listed.Jobs) != 1 {
-		t.Fatalf("listed %d jobs, want 1", len(listed.Jobs))
-	}
-
-	// The same reference twice is a conflict, not a second job.
-	again := do(t, srv, http.MethodPost, "/api/jobs", body)
-	requireStatus(t, again, http.StatusConflict)
-}
-
-func TestCreateJob_RejectsBadInput(t *testing.T) {
-	tests := []struct {
-		name      string
-		body      string
-		wantField string
-	}{
-		{"no reference",
-			`{"reference":"","title":"t","jobDate":"2026-01-09","lines":[{"rateCode":"labour_hour","quantityMilli":1000}]}`,
-			"reference"},
-		{"no title",
-			`{"reference":"R","title":"","jobDate":"2026-01-09","lines":[{"rateCode":"labour_hour","quantityMilli":1000}]}`,
-			"title"},
-		{"a date with the right shape that is not a date",
-			`{"reference":"R","title":"t","jobDate":"2026-02-30","lines":[{"rateCode":"labour_hour","quantityMilli":1000}]}`,
-			"jobDate"},
-		{"no lines", `{"reference":"R","title":"t","jobDate":"2026-01-09","lines":[]}`, "lines"},
-		{"the same rate twice",
-			`{"reference":"R","title":"t","jobDate":"2026-01-09","lines":[
-				{"rateCode":"labour_hour","quantityMilli":1000},
-				{"rateCode":"labour_hour","quantityMilli":2000}]}`,
-			"lines[1].rateCode"},
-		{"a rate that is not on the rate card",
-			`{"reference":"R","title":"t","jobDate":"2026-01-09","lines":[{"rateCode":"nonsense","quantityMilli":1000}]}`,
-			"lines[0].rateCode"},
-		{"a misspelled field",
-			`{"reference":"R","title":"t","jobDate":"2026-01-09","note":"oops","lines":[{"rateCode":"labour_hour","quantityMilli":1000}]}`,
-			"body"},
-	}
-	for _, tc := range tests {
-		t.Run(tc.name, func(t *testing.T) {
-			srv := newTestServer(t)
-			rec := do(t, srv, http.MethodPost, "/api/jobs", tc.body)
-			requireStatus(t, rec, http.StatusBadRequest)
-			if _, named := fieldErrors(t, rec)[tc.wantField]; !named {
-				t.Fatalf("expected a rejection naming %q, got %s", tc.wantField, rec.Body.String())
-			}
-		})
-	}
-}
-
-// A job with no price is not saved: an empty quote must not become a row that
-// looks like a Rs 0.00 job.
-func TestCreateJob_WithNothingBillableIsRejected(t *testing.T) {
-	srv, store := newTestServerWithStore(t)
-	dead := store.rates["labour_hour"]
-	dead.Code = "dead_rate"
-	dead.MinQtyMilli, dead.MaxQtyMilli = 0, 0
-	store.rates["dead_rate"] = dead
-
-	rec := do(t, srv, http.MethodPost, "/api/jobs", `{
-		"reference":"JOB-DEAD","title":"t","jobDate":"2026-01-09",
-		"lines":[{"rateCode":"dead_rate","quantityMilli":5000}]}`)
-	requireStatus(t, rec, http.StatusBadRequest)
-	if len(store.jobs) != 0 {
-		t.Fatal("a job with no price was saved")
-	}
-}
-
-func TestGetJob_BadAndMissingIDs(t *testing.T) {
-	srv := newTestServer(t)
-	requireStatus(t, do(t, srv, http.MethodGet, "/api/jobs/not-a-number", ""), http.StatusBadRequest)
-	requireStatus(t, do(t, srv, http.MethodGet, "/api/jobs/0", ""), http.StatusBadRequest)
-	requireStatus(t, do(t, srv, http.MethodGet, "/api/jobs/404", ""), http.StatusNotFound)
-	requireStatus(t, do(t, srv, http.MethodGet, "/api/jobs?limit=0", ""), http.StatusBadRequest)
-	requireStatus(t, do(t, srv, http.MethodGet, "/api/jobs?limit=abc", ""), http.StatusBadRequest)
-}
-
-// --- boundaries ------------------------------------------------------------
-
-func TestProfileHeader(t *testing.T) {
-	srv := newTestServer(t)
-	for _, bad := range []string{"0", "-1", "abc", "1.5"} {
-		req := httptest.NewRequest(http.MethodGet, "/api/rates", nil)
-		req.Header.Set("X-Profile-Id", bad)
-		rec := httptest.NewRecorder()
-		srv.ServeHTTP(rec, req)
-		if rec.Code != http.StatusBadRequest {
-			t.Errorf("X-Profile-Id %q gave %d, want 400", bad, rec.Code)
-		}
-	}
-
-	req := httptest.NewRequest(http.MethodGet, "/api/rates", nil)
-	req.Header.Set("X-Profile-Id", "7")
+func TestProfileHeaderIsValidated(t *testing.T) {
+	h, _ := newServer(t)
+	req := httptest.NewRequest(http.MethodGet, "/api/constructs", nil)
+	req.Header.Set("X-Profile-Id", "not a number")
 	rec := httptest.NewRecorder()
-	srv.ServeHTTP(rec, req)
-	if rec.Code != http.StatusOK {
-		t.Fatalf("a valid profile header gave %d", rec.Code)
+	h.ServeHTTP(rec, req)
+	if rec.Code != http.StatusBadRequest {
+		t.Fatalf("status %d, want 400: %s", rec.Code, rec.Body.String())
+	}
+	if _, ok := fieldErrors(t, rec)["X-Profile-Id"]; !ok {
+		t.Errorf("the rejection does not name the header: %s", rec.Body.String())
 	}
 }
 
-// A store failure is a 500 with a plain message. The driver's own error is
-// logged, never returned: it would leak the schema to the client.
-func TestStoreFailureIs500WithoutDetail(t *testing.T) {
-	store := newFakeStore()
-	store.failWith = errStoreDown
-	srv := NewServer(store, WithLogger(quietLogger()))
+// A store failure is a 500 with a plain body. The driver error is logged at the
+// boundary and never reaches the client.
+func TestAStoreFailureIsAPlainFiveHundred(t *testing.T) {
+	h, fs := newServer(t)
+	fs.failWith = errors.New("the disk caught fire at /Users/someone/secret.db")
 
-	rec := do(t, srv, http.MethodGet, "/api/rates", "")
-	requireStatus(t, rec, http.StatusInternalServerError)
-	if strings.Contains(rec.Body.String(), errStoreDown.Error()) {
-		t.Fatalf("the driver error was returned to the client: %s", rec.Body.String())
+	rec := do(t, h, http.MethodGet, "/api/constructs", nil)
+	if rec.Code != http.StatusInternalServerError {
+		t.Fatalf("status %d, want 500", rec.Code)
 	}
+	if strings.Contains(rec.Body.String(), "secret.db") {
+		t.Errorf("the driver error reached the client: %s", rec.Body.String())
+	}
+	fieldErrors(t, rec)
 }
 
-func TestOversizedBodyIsRejected(t *testing.T) {
-	srv := newTestServer(t)
-	huge := `{"reference":"R","title":"` + strings.Repeat("x", maxRequestBytes+16) + `"}`
-	requireStatus(t, do(t, srv, http.MethodPost, "/api/jobs", huge), http.StatusBadRequest)
-}
-
-func TestWebUIIsServedOutsideTheAPI(t *testing.T) {
-	store := newFakeStore()
-	srv := NewServer(store, WithLogger(quietLogger()), WithWebUI(http.HandlerFunc(
-		func(w http.ResponseWriter, _ *http.Request) {
-			w.WriteHeader(http.StatusOK)
-			if _, err := w.Write([]byte("the web build")); err != nil {
-				return
-			}
-		})))
-
-	rec := do(t, srv, http.MethodGet, "/", "")
-	if rec.Code != http.StatusOK || rec.Body.String() != "the web build" {
-		t.Fatalf("the web handler was not reached: %d %s", rec.Code, rec.Body.String())
+func TestListTracesRejectsALimitThatIsNotANumber(t *testing.T) {
+	h, _ := newServer(t)
+	for _, q := range []string{"?limit=lots", "?limit=-1"} {
+		rec := do(t, h, http.MethodGet, "/api/traces"+q, nil)
+		if rec.Code != http.StatusBadRequest {
+			t.Errorf("%s gave %d, want 400", q, rec.Code)
+			continue
+		}
+		if _, ok := fieldErrors(t, rec)["limit"]; !ok {
+			t.Errorf("%s: the rejection does not name the limit", q)
+		}
 	}
-	// /api/ still belongs to the API, even with a web handler mounted at the
-	// root.
-	requireStatus(t, do(t, srv, http.MethodGet, "/api/nope", ""), http.StatusNotFound)
-}
-
-func itoa(n int64) string {
-	if n == 0 {
-		return "0"
-	}
-	var digits []byte
-	for n > 0 {
-		digits = append([]byte{byte('0' + n%10)}, digits...)
-		n /= 10
-	}
-	return string(digits)
 }

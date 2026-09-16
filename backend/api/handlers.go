@@ -3,6 +3,7 @@ package api
 import (
 	"net/http"
 	"strconv"
+	"strings"
 
 	"github.com/Sreenivas-Sadhu-Prabhakara/downstream/backend/domain"
 )
@@ -11,46 +12,46 @@ func (s *Server) handleHealth(w http.ResponseWriter, _ *http.Request) {
 	writeJSON(w, http.StatusOK, map[string]string{"status": "ok"})
 }
 
-// --- rate card -------------------------------------------------------------
+// --- the construct corpus --------------------------------------------------
 
-func (s *Server) handleListRates(w http.ResponseWriter, r *http.Request) {
+func (s *Server) handleListConstructs(w http.ResponseWriter, r *http.Request) {
 	pid, err := profileID(r)
 	if err != nil {
 		writeError(w, http.StatusBadRequest, "X-Profile-Id", err.Error())
 		return
 	}
-	includeRetired := r.URL.Query().Get("includeRetired") == "true"
+	includeInactive := r.URL.Query().Get("includeInactive") == "true"
 
-	rates, err := s.store.ListRates(r.Context(), pid, includeRetired)
+	rows, err := s.store.ListConstructs(r.Context(), pid, includeInactive)
 	if err != nil {
-		s.writeStoreError(w, r, "ListRates", err)
+		s.writeStoreError(w, r, "ListConstructs", err)
 		return
 	}
-	writeJSON(w, http.StatusOK, map[string]any{"rates": ratesToDTO(rates)})
+	writeJSON(w, http.StatusOK, map[string]any{"constructs": constructsToDTO(rows)})
 }
 
-func (s *Server) handleGetRate(w http.ResponseWriter, r *http.Request) {
+func (s *Server) handleGetConstruct(w http.ResponseWriter, r *http.Request) {
 	pid, err := profileID(r)
 	if err != nil {
 		writeError(w, http.StatusBadRequest, "X-Profile-Id", err.Error())
 		return
 	}
-	rate, err := s.store.GetRate(r.Context(), pid, r.PathValue("code"))
+	c, err := s.store.GetConstruct(r.Context(), pid, r.PathValue("code"))
 	if err != nil {
-		s.writeStoreError(w, r, "GetRate", err)
+		s.writeStoreError(w, r, "GetConstruct", err)
 		return
 	}
-	writeJSON(w, http.StatusOK, rateToDTO(rate))
+	writeJSON(w, http.StatusOK, constructToDTO(c))
 }
 
-func (s *Server) handleUpdateRate(w http.ResponseWriter, r *http.Request) {
+func (s *Server) handleUpdateConstruct(w http.ResponseWriter, r *http.Request) {
 	pid, err := profileID(r)
 	if err != nil {
 		writeError(w, http.StatusBadRequest, "X-Profile-Id", err.Error())
 		return
 	}
 
-	var req rateUpdateRequest
+	var req constructUpdateRequest
 	if err := decodeJSON(w, r, &req); err != nil {
 		writeError(w, http.StatusBadRequest, "body", err.Error())
 		return
@@ -60,42 +61,55 @@ func (s *Server) handleUpdateRate(w http.ResponseWriter, r *http.Request) {
 		writeFieldErrors(w, http.StatusBadRequest, errs)
 		return
 	}
-	if errs := update.Validate(); !errs.OK() {
-		writeFieldErrors(w, http.StatusBadRequest, errs)
-		return
-	}
 
-	rate, err := s.store.UpdateRate(r.Context(), pid, r.PathValue("code"), update)
+	c, err := s.store.UpdateConstruct(r.Context(), pid, r.PathValue("code"), update)
 	if err != nil {
-		s.writeStoreError(w, r, "UpdateRate", err)
+		s.writeStoreError(w, r, "UpdateConstruct", err)
 		return
 	}
-	writeJSON(w, http.StatusOK, rateToDTO(rate))
+	writeJSON(w, http.StatusOK, constructToDTO(c))
 }
 
-func (s *Server) handleSetRateActive(w http.ResponseWriter, r *http.Request) {
+// handleSetConstructActive switches a corpus row off or back on.
+//
+// A construct the chain runs through cannot be switched off, and the refusal is
+// here rather than in the store because it is a rule about what the report may
+// claim: a cell is downstream of the selection or it is not, and hiding the row
+// that explains how the formula was read would leave the chain unexplained
+// rather than shorter.
+func (s *Server) handleSetConstructActive(w http.ResponseWriter, r *http.Request) {
 	pid, err := profileID(r)
 	if err != nil {
 		writeError(w, http.StatusBadRequest, "X-Profile-Id", err.Error())
 		return
 	}
 
-	var req rateActiveRequest
+	var req activeRequest
 	if err := decodeJSON(w, r, &req); err != nil {
 		writeError(w, http.StatusBadRequest, "body", err.Error())
 		return
 	}
-	if req.Active == nil {
-		writeError(w, http.StatusBadRequest, "active", "this field is required")
+
+	code := r.PathValue("code")
+	existing, err := s.store.GetConstruct(r.Context(), pid, code)
+	if err != nil {
+		s.writeStoreError(w, r, "GetConstruct", err)
+		return
+	}
+	if !req.Active && existing.Disposition == domain.DispositionFollowed {
+		writeError(w, http.StatusBadRequest, "active",
+			"a construct the chain runs through cannot be switched off: a cell is "+
+				"downstream of the selection or it is not, and hiding this row would "+
+				"leave the chain unexplained rather than shorter")
 		return
 	}
 
-	rate, err := s.store.SetRateActive(r.Context(), pid, r.PathValue("code"), *req.Active)
+	c, err := s.store.SetConstructActive(r.Context(), pid, code, req.Active)
 	if err != nil {
-		s.writeStoreError(w, r, "SetRateActive", err)
+		s.writeStoreError(w, r, "SetConstructActive", err)
 		return
 	}
-	writeJSON(w, http.StatusOK, rateToDTO(rate))
+	writeJSON(w, http.StatusOK, constructToDTO(c))
 }
 
 // --- settings --------------------------------------------------------------
@@ -106,12 +120,12 @@ func (s *Server) handleListSettings(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusBadRequest, "X-Profile-Id", err.Error())
 		return
 	}
-	settings, err := s.store.ListSettings(r.Context(), pid)
+	rows, err := s.store.ListSettings(r.Context(), pid)
 	if err != nil {
 		s.writeStoreError(w, r, "ListSettings", err)
 		return
 	}
-	writeJSON(w, http.StatusOK, map[string]any{"settings": settingsToDTO(settings)})
+	writeJSON(w, http.StatusOK, map[string]any{"settings": settingsToDTO(rows)})
 }
 
 func (s *Server) handleUpdateSetting(w http.ResponseWriter, r *http.Request) {
@@ -126,16 +140,13 @@ func (s *Server) handleUpdateSetting(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusBadRequest, "body", err.Error())
 		return
 	}
-	if req.ValueInt == nil {
-		writeError(w, http.StatusBadRequest, "valueInt", "this field is required")
-		return
-	}
-	if *req.ValueInt < 0 {
-		writeError(w, http.StatusBadRequest, "valueInt", "this value cannot be negative")
+	key := r.PathValue("key")
+	if errs := domain.ValidateSettingValue(key, req.ValueInt); !errs.OK() {
+		writeFieldErrors(w, http.StatusBadRequest, errs)
 		return
 	}
 
-	setting, err := s.store.UpdateSetting(r.Context(), pid, r.PathValue("key"), *req.ValueInt)
+	setting, err := s.store.UpdateSetting(r.Context(), pid, key, req.ValueInt)
 	if err != nil {
 		s.writeStoreError(w, r, "UpdateSetting", err)
 		return
@@ -143,222 +154,203 @@ func (s *Server) handleUpdateSetting(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, settingToDTO(setting))
 }
 
-// --- pricing ---------------------------------------------------------------
+// --- tracing ---------------------------------------------------------------
 
-func (s *Server) handleEstimate(w http.ResponseWriter, r *http.Request) {
+// traced is everything one run produces, kept together so the preview handler
+// and the save handler cannot compute it two different ways.
+type traced struct {
+	graph  domain.Graph
+	report domain.Report
+	text   domain.TextReport
+	corpus domain.ConstructSet
+	sheets []string
+}
+
+// runTrace reads the corpus and the settings out of the store, reads the
+// workbook and answers the question. It writes the response itself on any
+// failure and reports whether the caller may carry on.
+func (s *Server) runTrace(w http.ResponseWriter, r *http.Request, pid int64,
+	workbookName, encoded, selection string) (traced, bool) {
+
+	name, errs := validateWorkbookName(workbookName)
+	if !errs.OK() {
+		writeFieldErrors(w, http.StatusBadRequest, errs)
+		return traced{}, false
+	}
+	data, errs := decodeWorkbook("workbookBase64", encoded)
+	if !errs.OK() {
+		writeFieldErrors(w, http.StatusBadRequest, errs)
+		return traced{}, false
+	}
+
+	rows, err := s.store.ListConstructs(r.Context(), pid, true)
+	if err != nil {
+		s.writeStoreError(w, r, "ListConstructs", err)
+		return traced{}, false
+	}
+	corpus := domain.NewConstructSet(rows)
+
+	settingRows, err := s.store.ListSettings(r.Context(), pid)
+	if err != nil {
+		s.writeStoreError(w, r, "ListSettings", err)
+		return traced{}, false
+	}
+	settings := domain.TraceSettingsFrom(settingRows)
+
+	graph, err := domain.ParseWorkbook(data, settings)
+	if err != nil {
+		writeError(w, http.StatusBadRequest, "workbookBase64", err.Error())
+		return traced{}, false
+	}
+
+	sel, selErrs := domain.ParseSelection(selection, graph)
+	if !selErrs.OK() {
+		// A workbook that was never read cannot have a sheet named in it, so the
+		// reason a selection did not resolve would be misleading. Say the real
+		// one instead.
+		if graph.TooLarge {
+			writeError(w, http.StatusBadRequest, "workbookBase64",
+				"the workbook is larger than the limit and was not read, so nothing in it can be traced")
+			return traced{}, false
+		}
+		writeFieldErrors(w, http.StatusBadRequest, selErrs)
+		return traced{}, false
+	}
+
+	rep := domain.TraceDownstream(graph, sel, corpus, settings)
+	rep.WorkbookName = name
+
+	sheets := make([]string, 0, len(graph.Sheets))
+	for _, sh := range graph.Sheets {
+		sheets = append(sheets, sh.Name)
+	}
+	return traced{
+		graph:  graph,
+		report: rep,
+		text:   domain.NewTextReport(rep, graph, corpus),
+		corpus: corpus,
+		sheets: sheets,
+	}, true
+}
+
+func (s *Server) handleTracePreview(w http.ResponseWriter, r *http.Request) {
 	pid, err := profileID(r)
 	if err != nil {
 		writeError(w, http.StatusBadRequest, "X-Profile-Id", err.Error())
 		return
 	}
-
-	var req estimateRequest
+	var req tracePreviewRequest
 	if err := decodeJSON(w, r, &req); err != nil {
 		writeError(w, http.StatusBadRequest, "body", err.Error())
 		return
 	}
-
-	errs := domain.FieldErrors{}
-	jobDate, dateErr := domain.ParseDate(req.JobDate)
-	if dateErr != nil {
-		errs.Add("jobDate", dateErr.Error())
-	}
-	if len(req.Lines) == 0 {
-		errs.Add("lines", "a job needs at least one line item")
-	}
-	if len(req.Lines) > domain.MaxJobLines {
-		errs.Add("lines", "a job can carry at most "+strconv.Itoa(domain.MaxJobLines)+" line items")
-	}
-	if !errs.OK() {
-		writeFieldErrors(w, http.StatusBadRequest, errs)
+	run, ok := s.runTrace(w, r, pid, req.WorkbookName, req.WorkbookBase64, req.Selection)
+	if !ok {
 		return
 	}
-
-	quoteInput, errs, err := s.buildQuoteInput(r, pid, jobDate, req.Lines)
-	if err != nil {
-		s.writeStoreError(w, r, "ListRates", err)
-		return
-	}
-	if !errs.OK() {
-		writeFieldErrors(w, http.StatusBadRequest, errs)
-		return
-	}
-
-	writeJSON(w, http.StatusOK, quoteToDTO(domain.PriceJob(quoteInput)))
+	writeJSON(w, http.StatusOK, reportToDTO(run.text, run.sheets))
 }
 
-// --- jobs ------------------------------------------------------------------
-
-func (s *Server) handleListJobs(w http.ResponseWriter, r *http.Request) {
+func (s *Server) handleListTraces(w http.ResponseWriter, r *http.Request) {
 	pid, err := profileID(r)
 	if err != nil {
 		writeError(w, http.StatusBadRequest, "X-Profile-Id", err.Error())
 		return
 	}
-
 	limit := 0
 	if raw := r.URL.Query().Get("limit"); raw != "" {
-		parsed, parseErr := strconv.Atoi(raw)
-		if parseErr != nil || parsed < 1 {
-			writeError(w, http.StatusBadRequest, "limit", "limit must be a positive whole number")
+		n, convErr := strconv.Atoi(raw)
+		if convErr != nil || n < 0 {
+			writeError(w, http.StatusBadRequest, "limit", "limit must be a whole number that is not negative")
 			return
 		}
-		limit = parsed
+		limit = n
 	}
 
-	jobs, err := s.store.ListJobs(r.Context(), pid, limit)
+	rows, err := s.store.ListTraces(r.Context(), pid, limit)
 	if err != nil {
-		s.writeStoreError(w, r, "ListJobs", err)
+		s.writeStoreError(w, r, "ListTraces", err)
 		return
 	}
-	writeJSON(w, http.StatusOK, map[string]any{"jobs": jobsToDTO(jobs)})
+	writeJSON(w, http.StatusOK, map[string]any{"traces": tracesToDTO(rows)})
 }
 
-func (s *Server) handleGetJob(w http.ResponseWriter, r *http.Request) {
+func (s *Server) handleGetTrace(w http.ResponseWriter, r *http.Request) {
 	pid, err := profileID(r)
 	if err != nil {
 		writeError(w, http.StatusBadRequest, "X-Profile-Id", err.Error())
 		return
 	}
-	id, parseErr := strconv.ParseInt(r.PathValue("id"), 10, 64)
-	if parseErr != nil || id <= 0 {
-		writeError(w, http.StatusBadRequest, "id", "the job id must be a positive whole number")
+	id, err := strconv.ParseInt(r.PathValue("id"), 10, 64)
+	if err != nil || id <= 0 {
+		writeError(w, http.StatusBadRequest, "id", "the trace id must be a positive whole number")
 		return
 	}
-
-	job, err := s.store.GetJob(r.Context(), pid, id)
+	tr, err := s.store.GetTrace(r.Context(), pid, id)
 	if err != nil {
-		s.writeStoreError(w, r, "GetJob", err)
+		s.writeStoreError(w, r, "GetTrace", err)
 		return
 	}
-	writeJSON(w, http.StatusOK, jobToDTO(job))
+	writeJSON(w, http.StatusOK, traceToDTO(tr))
 }
 
-func (s *Server) handleCreateJob(w http.ResponseWriter, r *http.Request) {
+func (s *Server) handleCreateTrace(w http.ResponseWriter, r *http.Request) {
 	pid, err := profileID(r)
 	if err != nil {
 		writeError(w, http.StatusBadRequest, "X-Profile-Id", err.Error())
 		return
 	}
-
-	var req createJobRequest
+	var req createTraceRequest
 	if err := decodeJSON(w, r, &req); err != nil {
 		writeError(w, http.StatusBadRequest, "body", err.Error())
 		return
 	}
 
-	errs := domain.FieldErrors{}
-	jobDate, dateErr := domain.ParseDate(req.JobDate)
+	tracedOn, dateErr := domain.ParseDate(strings.TrimSpace(req.TracedOn))
 	if dateErr != nil {
-		errs.Add("jobDate", dateErr.Error())
+		writeError(w, http.StatusBadRequest, "tracedOn", dateErr.Error())
+		return
 	}
-
-	in := domain.JobInput{
-		Reference: req.Reference,
-		Title:     req.Title,
-		Customer:  req.Customer,
-		JobDate:   jobDate,
-		Notes:     req.Notes,
-		Lines:     make([]domain.JobLineInput, 0, len(req.Lines)),
-	}
-	for _, l := range req.Lines {
-		in.Lines = append(in.Lines, domain.JobLineInput{
-			RateCode: l.RateCode, Description: l.Description, QuantityMilli: l.QuantityMilli,
-		})
-	}
-	for field, msg := range in.Validate() {
-		// A missing job date is already reported above, in the parser's own
-		// words; do not also report it as "required".
-		if field == "jobDate" && dateErr != nil {
-			continue
-		}
-		errs.Add(field, msg)
-	}
+	data, errs := decodeWorkbook("workbookBase64", req.WorkbookBase64)
 	if !errs.OK() {
 		writeFieldErrors(w, http.StatusBadRequest, errs)
 		return
 	}
 
-	quoteInput, errs, err := s.buildQuoteInput(r, pid, jobDate, req.Lines)
-	if err != nil {
-		s.writeStoreError(w, r, "ListRates", err)
-		return
+	in := domain.TraceInput{
+		Reference:     strings.TrimSpace(req.Reference),
+		Title:         strings.TrimSpace(req.Title),
+		WorkbookName:  strings.TrimSpace(req.WorkbookName),
+		TracedOn:      tracedOn,
+		SelectionText: strings.TrimSpace(req.Selection),
+		Workbook:      data,
 	}
-	if !errs.OK() {
+	if errs := in.Validate(); !errs.OK() {
 		writeFieldErrors(w, http.StatusBadRequest, errs)
 		return
 	}
 
-	quote := domain.PriceJob(quoteInput)
-	if !quote.OK {
-		writeError(w, http.StatusBadRequest, "lines", quote.Note)
+	run, ok := s.runTrace(w, r, pid, req.WorkbookName, req.WorkbookBase64, req.Selection)
+	if !ok {
 		return
 	}
-	for i, line := range quote.Lines {
-		if line.NotBillable {
-			errs.Add("lines["+strconv.Itoa(i)+"].quantityMilli",
-				"this rate cannot be billed at any quantity; check its maximum on the rate card")
-		}
+	if run.report.TooLarge {
+		writeError(w, http.StatusBadRequest, "workbookBase64",
+			"the workbook was not read, so there is no trace to keep")
+		return
 	}
-	if !errs.OK() {
-		writeFieldErrors(w, http.StatusBadRequest, errs)
+	if run.report.Truncated {
+		writeError(w, http.StatusBadRequest, "selection",
+			"this trace stops at the findings limit, so it is not the whole list and is not kept; "+
+				"narrow the selection or raise the limit")
 		return
 	}
 
-	job, err := s.store.CreateJob(r.Context(), pid, in, quote)
+	findings := domain.FlattenReport(run.report, run.graph, run.corpus)
+	saved, err := s.store.CreateTrace(r.Context(), pid, in, run.report, findings)
 	if err != nil {
-		s.writeStoreError(w, r, "CreateJob", err)
+		s.writeStoreError(w, r, "CreateTrace", err)
 		return
 	}
-	writeJSON(w, http.StatusCreated, jobToDTO(job))
-}
-
-// buildQuoteInput resolves each requested line against the rate card and
-// assembles the calculation's input.
-//
-// Rates are read once and looked up in memory, so a job of two hundred lines is
-// two queries rather than two hundred. Retired rates are not in the map, so a
-// rate the shopkeeper has taken out of use cannot be quoted.
-func (s *Server) buildQuoteInput(r *http.Request, pid int64, jobDate domain.Date, lines []lineRequest) (domain.QuoteInput, domain.FieldErrors, error) {
-	errs := domain.FieldErrors{}
-
-	rates, err := s.store.ListRates(r.Context(), pid, false)
-	if err != nil {
-		return domain.QuoteInput{}, errs, err
-	}
-	byCode := make(map[string]domain.Rate, len(rates))
-	for _, rate := range rates {
-		byCode[rate.Code] = rate
-	}
-
-	settings, err := s.store.ListSettings(r.Context(), pid)
-	if err != nil {
-		return domain.QuoteInput{}, errs, err
-	}
-
-	in := domain.QuoteInput{
-		JobDate:  jobDate,
-		Settings: domain.PricingSettingsFrom(settings),
-		Lines:    make([]domain.QuoteLineInput, 0, len(lines)),
-	}
-	for i, l := range lines {
-		field := "lines[" + strconv.Itoa(i) + "]"
-		rate, known := byCode[l.RateCode]
-		if !known {
-			errs.Add(field+".rateCode", "there is no rate with this code on the rate card")
-			continue
-		}
-		if l.QuantityMilli <= 0 {
-			errs.Add(field+".quantityMilli", "quantity must be greater than zero")
-			continue
-		}
-		if l.QuantityMilli > domain.MaxQuantityMilli {
-			errs.Add(field+".quantityMilli", "quantity is above the highest quantity this app carries")
-			continue
-		}
-		in.Lines = append(in.Lines, domain.QuoteLineInput{
-			Rate: rate, Description: l.Description, QuantityMilli: l.QuantityMilli,
-		})
-	}
-	return in, errs, nil
+	writeJSON(w, http.StatusCreated, traceToDTO(saved))
 }

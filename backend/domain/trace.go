@@ -111,7 +111,7 @@ func FlattenReport(rep Report, g Graph, corpus ConstructSet) []TraceFinding {
 		}
 		detail := u.Detail
 		if detail == "" {
-			detail = defaultDeclineDetail(u, row)
+			detail = defaultDeclineDetail(u)
 		}
 		out = append(out, TraceFinding{
 			Kind: KindUnfollowed, ConstructCode: u.Code,
@@ -172,11 +172,24 @@ func sheetLabel(g Graph, idx int) string {
 	return g.Sheets[idx].Name
 }
 
-func defaultDeclineDetail(u Unfollowed, row Construct) string {
-	if u.OnCell() {
-		return "the formula in this cell uses " + row.Title
+// defaultDeclineDetail says what this particular decline means for this
+// particular answer.
+//
+// It deliberately does not repeat the construct's title, which is printed beside
+// it anyway. What a reader needs here is the one thing only the trace knows:
+// whether this decline could be hiding part of the answer, or whether the cell
+// carrying it is in the answer already through some reference that was followed.
+func defaultDeclineDetail(u Unfollowed) string {
+	switch {
+	case !u.OnCell():
+		return "found in " + u.Part + ", which is not a cell of any sheet"
+	case u.Hidden:
+		return "this cell is not in the answer, so if what this construct reads " +
+			"points at your selection, this cell and everything downstream of it is missing"
+	default:
+		return "this cell is in the answer already, through a reference that was " +
+			"followed, so this construct cannot be hiding it"
 	}
-	return row.Title
 }
 
 func hopDetail(g Graph, h Hop) string {

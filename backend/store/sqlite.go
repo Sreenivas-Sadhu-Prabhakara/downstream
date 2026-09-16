@@ -3,6 +3,7 @@ package store
 import (
 	"context"
 	"database/sql"
+	"encoding/base64"
 	"errors"
 	"fmt"
 	"os"
@@ -213,98 +214,102 @@ var _ domain.Store = (*SQLite)(nil)
 // maxListLimit caps any list query, so a client cannot ask for the whole table.
 const maxListLimit = 500
 
-const rateColumns = `id, code, label, unit, rate_paise, min_qty_milli, step_qty_milli,
-	                 max_qty_milli, active, source, updated_at`
+const constructColumns = `id, code, title, disposition, tier, leaves_open, guidance,
+	                      active, source, updated_at`
 
-// ListRates returns the rate card ordered by code.
-func (s *SQLite) ListRates(ctx context.Context, profileID int64, includeInactive bool) ([]domain.Rate, error) {
+// ListConstructs returns the corpus ordered by code.
+func (s *SQLite) ListConstructs(ctx context.Context, profileID int64, includeInactive bool) ([]domain.Construct, error) {
 	rows, err := s.db.QueryContext(ctx, `
-		SELECT `+rateColumns+`
-		  FROM rate_card
+		SELECT `+constructColumns+`
+		  FROM construct_rule
 		 WHERE profile_id = ?
 		   AND (active = 1 OR ? = 1)
 		 ORDER BY code`, profileID, includeInactive)
 	if err != nil {
-		return nil, fmt.Errorf("list rates: %w", err)
+		return nil, fmt.Errorf("list constructs: %w", err)
 	}
 	defer rows.Close()
 
-	out := []domain.Rate{}
+	out := []domain.Construct{}
 	for rows.Next() {
-		r, err := scanRate(rows)
+		c, err := scanConstruct(rows)
 		if err != nil {
-			return nil, fmt.Errorf("list rates: %w", err)
+			return nil, fmt.Errorf("list constructs: %w", err)
 		}
-		out = append(out, r)
+		out = append(out, c)
 	}
 	if err := rows.Err(); err != nil {
-		return nil, fmt.Errorf("list rates: %w", err)
+		return nil, fmt.Errorf("list constructs: %w", err)
 	}
 	return out, nil
 }
 
-// GetRate returns one rate by code, retired or not.
-func (s *SQLite) GetRate(ctx context.Context, profileID int64, code string) (domain.Rate, error) {
+// GetConstruct returns one corpus row by code, switched off or not.
+func (s *SQLite) GetConstruct(ctx context.Context, profileID int64, code string) (domain.Construct, error) {
 	row := s.db.QueryRowContext(ctx, `
-		SELECT `+rateColumns+`
-		  FROM rate_card
+		SELECT `+constructColumns+`
+		  FROM construct_rule
 		 WHERE profile_id = ? AND code = ?`, profileID, code)
-	r, err := scanRate(row)
+	c, err := scanConstruct(row)
 	if err != nil {
-		return domain.Rate{}, wrapNotFound("get rate", err)
+		return domain.Construct{}, wrapNotFound("get construct", err)
 	}
-	return r, nil
+	return c, nil
 }
 
-// UpdateRate replaces the editable fields of one rate. It sets source = 'user',
-// which takes the row out of the reference seed's reach for good.
-func (s *SQLite) UpdateRate(ctx context.Context, profileID int64, code string, in domain.RateUpdate) (domain.Rate, error) {
+// UpdateConstruct replaces the editable fields of one corpus row. It sets
+// source = 'user', which takes the row out of the reference seed's reach for
+// good.
+//
+// The disposition is not among the fields it writes. What this app does with a
+// construct is a fact about the reader, not a preference: a row that said
+// "followed" while no code follows it would make the report claim a chain it
+// never walked.
+func (s *SQLite) UpdateConstruct(ctx context.Context, profileID int64, code string, in domain.ConstructUpdate) (domain.Construct, error) {
 	row := s.db.QueryRowContext(ctx, `
-		UPDATE rate_card
-		   SET label          = ?,
-		       unit           = ?,
-		       rate_paise     = ?,
-		       min_qty_milli  = ?,
-		       step_qty_milli = ?,
-		       max_qty_milli  = ?,
-		       source         = 'user',
-		       updated_at     = ?
+		UPDATE construct_rule
+		   SET title       = ?,
+		       tier        = ?,
+		       leaves_open = ?,
+		       guidance    = ?,
+		       source      = 'user',
+		       updated_at  = ?
 		 WHERE profile_id = ? AND code = ?
-		RETURNING `+rateColumns,
-		in.Label, in.Unit, in.RatePaise, in.MinQtyMilli, in.StepQtyMilli, in.MaxQtyMilli,
+		RETURNING `+constructColumns,
+		in.Title, int64(in.Tier), in.LeavesOpen, in.Guidance,
 		nowTimestamp(), profileID, code)
-	r, err := scanRate(row)
+	c, err := scanConstruct(row)
 	if err != nil {
-		return domain.Rate{}, wrapNotFound("update rate", err)
+		return domain.Construct{}, wrapNotFound("update construct", err)
 	}
-	return r, nil
+	return c, nil
 }
 
-// SetRateActive retires or restores one rate. It also sets source = 'user': a
-// retirement is the shopkeeper's decision, and the next reference seed must not
-// undo it.
-func (s *SQLite) SetRateActive(ctx context.Context, profileID int64, code string, active bool) (domain.Rate, error) {
+// SetConstructActive switches one corpus row off or back on. It also sets
+// source = 'user': switching a row off is somebody's decision, and the next
+// reference seed must not undo it.
+func (s *SQLite) SetConstructActive(ctx context.Context, profileID int64, code string, active bool) (domain.Construct, error) {
 	row := s.db.QueryRowContext(ctx, `
-		UPDATE rate_card
+		UPDATE construct_rule
 		   SET active     = ?,
 		       source     = 'user',
 		       updated_at = ?
 		 WHERE profile_id = ? AND code = ?
-		RETURNING `+rateColumns, active, nowTimestamp(), profileID, code)
-	r, err := scanRate(row)
+		RETURNING `+constructColumns, active, nowTimestamp(), profileID, code)
+	c, err := scanConstruct(row)
 	if err != nil {
-		return domain.Rate{}, wrapNotFound("set rate active", err)
+		return domain.Construct{}, wrapNotFound("set construct active", err)
 	}
-	return r, nil
+	return c, nil
 }
 
 const settingColumns = `id, setting_key, label, unit, value_int, source, updated_at`
 
-// ListSettings returns the pricing settings ordered by key.
+// ListSettings returns the tracer's settings ordered by key.
 func (s *SQLite) ListSettings(ctx context.Context, profileID int64) ([]domain.Setting, error) {
 	rows, err := s.db.QueryContext(ctx, `
 		SELECT `+settingColumns+`
-		  FROM pricing_setting
+		  FROM trace_setting
 		 WHERE profile_id = ?
 		 ORDER BY setting_key`, profileID)
 	if err != nil {
@@ -329,7 +334,7 @@ func (s *SQLite) ListSettings(ctx context.Context, profileID int64) ([]domain.Se
 // UpdateSetting replaces one setting's value and marks it as the user's.
 func (s *SQLite) UpdateSetting(ctx context.Context, profileID int64, key string, valueInt int64) (domain.Setting, error) {
 	row := s.db.QueryRowContext(ctx, `
-		UPDATE pricing_setting
+		UPDATE trace_setting
 		   SET value_int  = ?,
 		       source     = 'user',
 		       updated_at = ?
@@ -342,146 +347,174 @@ func (s *SQLite) UpdateSetting(ctx context.Context, profileID int64, key string,
 	return st, nil
 }
 
-const jobColumns = `id, reference, title, customer, job_date, valid_until, notes,
-	                subtotal_paise, minimum_charge_paise, minimum_applied, total_paise,
-	                source, created_at`
+// traceSummaryColumns is every column of a saved trace except the workbook
+// itself, which is megabytes and is read only when one trace is opened.
+const traceSummaryColumns = `id, reference, title, workbook_name, traced_on, selection_text,
+	                         sheet_count, formula_count, downstream_count, unfollowed_count,
+	                         terminal_count, hidden_count, complete, source`
 
-// ListJobs returns saved jobs, newest first, without their lines.
-func (s *SQLite) ListJobs(ctx context.Context, profileID int64, limit int) ([]domain.Job, error) {
+// ListTraces returns saved traces, newest first, without their findings and
+// without the workbooks they were made from.
+func (s *SQLite) ListTraces(ctx context.Context, profileID int64, limit int) ([]domain.Trace, error) {
 	if limit <= 0 || limit > maxListLimit {
 		limit = maxListLimit
 	}
 	rows, err := s.db.QueryContext(ctx, `
-		SELECT `+jobColumns+`
-		  FROM jobs
+		SELECT `+traceSummaryColumns+`
+		  FROM trace_run
 		 WHERE profile_id = ?
-		 ORDER BY job_date DESC, id DESC
+		 ORDER BY traced_on DESC, id DESC
 		 LIMIT ?`, profileID, limit)
 	if err != nil {
-		return nil, fmt.Errorf("list jobs: %w", err)
+		return nil, fmt.Errorf("list traces: %w", err)
 	}
 	defer rows.Close()
 
-	out := []domain.Job{}
+	out := []domain.Trace{}
 	for rows.Next() {
-		j, err := scanJob(rows)
+		tr, err := scanTraceSummary(rows)
 		if err != nil {
-			return nil, fmt.Errorf("list jobs: %w", err)
+			return nil, fmt.Errorf("list traces: %w", err)
 		}
-		out = append(out, j)
+		out = append(out, tr)
 	}
 	if err := rows.Err(); err != nil {
-		return nil, fmt.Errorf("list jobs: %w", err)
+		return nil, fmt.Errorf("list traces: %w", err)
 	}
 	return out, nil
 }
 
-// GetJob returns one saved job with its lines.
-func (s *SQLite) GetJob(ctx context.Context, profileID int64, id int64) (domain.Job, error) {
+// GetTrace returns one saved trace with its findings and the workbook it was
+// made from.
+func (s *SQLite) GetTrace(ctx context.Context, profileID int64, id int64) (domain.Trace, error) {
 	row := s.db.QueryRowContext(ctx, `
-		SELECT `+jobColumns+`
-		  FROM jobs
+		SELECT `+traceSummaryColumns+`
+		  FROM trace_run
 		 WHERE profile_id = ? AND id = ?`, profileID, id)
-	job, err := scanJob(row)
+	tr, err := scanTraceSummary(row)
 	if err != nil {
-		return domain.Job{}, wrapNotFound("get job", err)
+		return domain.Trace{}, wrapNotFound("get trace", err)
 	}
 
-	lines, err := s.jobLines(ctx, profileID, id)
-	if err != nil {
-		return domain.Job{}, err
+	var encoded string
+	if err := s.db.QueryRowContext(ctx, `
+		SELECT workbook_b64
+		  FROM trace_run
+		 WHERE profile_id = ? AND id = ?`, profileID, id).Scan(&encoded); err != nil {
+		return domain.Trace{}, wrapNotFound("get trace workbook", err)
 	}
-	job.Lines = lines
-	return job, nil
+	// A stored workbook that will not decode is an error, not an empty one. A
+	// trace whose workbook came back as no bytes at all would re-derive as a
+	// workbook with nothing in it, which is the quiet wrong answer this app is
+	// built against.
+	workbook, err := base64.StdEncoding.DecodeString(encoded)
+	if err != nil {
+		return domain.Trace{}, fmt.Errorf("get trace workbook: the stored copy is not readable: %w", err)
+	}
+	tr.Workbook = workbook
+
+	findings, err := s.traceFindings(ctx, profileID, id)
+	if err != nil {
+		return domain.Trace{}, err
+	}
+	tr.Findings = findings
+	return tr, nil
 }
 
-func (s *SQLite) jobLines(ctx context.Context, profileID, jobID int64) ([]domain.JobLine, error) {
+func (s *SQLite) traceFindings(ctx context.Context, profileID, traceID int64) ([]domain.TraceFinding, error) {
 	rows, err := s.db.QueryContext(ctx, `
-		SELECT line_no, rate_code, description, unit, quantity_milli, billed_quantity_milli,
-		       unit_rate_paise, amount_paise, minimum_applied, rounded_up_to_step, clamped_at_maximum
-		  FROM job_lines
-		 WHERE profile_id = ? AND job_id = ?
-		 ORDER BY line_no`, profileID, jobID)
+		SELECT finding_no, kind, construct_code, sheet_name, cell_ref, depth, hidden,
+		       detail, evidence, part, tier, construct_title, leaves_open, guidance
+		  FROM trace_finding
+		 WHERE profile_id = ? AND trace_id = ?
+		 ORDER BY finding_no`, profileID, traceID)
 	if err != nil {
-		return nil, fmt.Errorf("get job lines: %w", err)
+		return nil, fmt.Errorf("get findings: %w", err)
 	}
 	defer rows.Close()
 
-	out := []domain.JobLine{}
+	out := []domain.TraceFinding{}
 	for rows.Next() {
-		var l domain.JobLine
-		if err := rows.Scan(&l.LineNo, &l.RateCode, &l.Description, &l.Unit, &l.QuantityMilli,
-			&l.BilledQuantityMilli, &l.UnitRatePaise, &l.AmountPaise,
-			&l.MinimumApplied, &l.RoundedUpToStep, &l.ClampedAtMaximum); err != nil {
-			return nil, fmt.Errorf("get job lines: %w", err)
+		var (
+			f    domain.TraceFinding
+			kind string
+			tier int64
+		)
+		if err := rows.Scan(&f.FindingNo, &kind, &f.ConstructCode, &f.SheetName, &f.CellRef,
+			&f.Depth, &f.Hidden, &f.Detail, &f.Evidence, &f.Part, &tier,
+			&f.ConstructTitle, &f.LeavesOpen, &f.Guidance); err != nil {
+			return nil, fmt.Errorf("get findings: %w", err)
 		}
-		out = append(out, l)
+		f.Kind = domain.FindingKind(kind)
+		f.Tier = domain.Tier(tier)
+		out = append(out, f)
 	}
 	if err := rows.Err(); err != nil {
-		return nil, fmt.Errorf("get job lines: %w", err)
+		return nil, fmt.Errorf("get findings: %w", err)
 	}
 	return out, nil
 }
 
-// CreateJob saves a job and the quote it was priced at, in one transaction.
+// CreateTrace saves a trace and its findings, in one transaction.
 //
-// The figures come from the quote the caller computed, not from a second
-// calculation in here: the price a customer was given is a snapshot, and there
-// must be exactly one place it is derived.
-func (s *SQLite) CreateJob(ctx context.Context, profileID int64, in domain.JobInput, quote domain.Quote) (domain.Job, error) {
-	if !quote.OK {
-		return domain.Job{}, fmt.Errorf("refusing to save a job with no price: %s", quote.Note)
+// The findings come from the report the caller produced, not from a second run
+// in here: what a trace said on the day is a snapshot, and there must be exactly
+// one place it is derived.
+func (s *SQLite) CreateTrace(ctx context.Context, profileID int64, in domain.TraceInput, rep domain.Report, findings []domain.TraceFinding) (domain.Trace, error) {
+	if rep.TooLarge {
+		return domain.Trace{}, errors.New("refusing to save a trace of a workbook that was never read")
 	}
-	for _, line := range quote.Lines {
-		if line.NotBillable {
-			return domain.Job{}, fmt.Errorf("refusing to save a job with an unbillable line (%s)", line.RateCode)
-		}
+	if rep.Truncated {
+		return domain.Trace{}, fmt.Errorf("refusing to save a trace that stops at %d findings: it is not the whole list", rep.TruncatedAt)
 	}
 
-	var job domain.Job
+	var saved domain.Trace
 	err := withTx(ctx, s.db, func(tx *sql.Tx) error {
+		summary := domain.Trace{}
+		summary.CountsFrom(rep)
 		row := tx.QueryRowContext(ctx, `
-			INSERT INTO jobs (profile_id, reference, title, customer, job_date, valid_until, notes,
-			                  subtotal_paise, minimum_charge_paise, minimum_applied, total_paise, source)
-			VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'user')
-			RETURNING `+jobColumns,
-			profileID, in.Reference, in.Title, in.Customer, in.JobDate.String(), quote.ValidUntil.String(),
-			in.Notes, quote.SubtotalPaise, quote.MinimumChargePaise, quote.MinimumApplied, quote.TotalPaise)
-		saved, err := scanJob(row)
+			INSERT INTO trace_run (profile_id, reference, title, workbook_name, workbook_b64,
+			                       traced_on, selection_text, sheet_count, formula_count,
+			                       downstream_count, unfollowed_count, terminal_count,
+			                       hidden_count, complete, source)
+			VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'user')
+			RETURNING `+traceSummaryColumns,
+			profileID, in.Reference, in.Title, in.WorkbookName,
+			base64.StdEncoding.EncodeToString(in.Workbook),
+			in.TracedOn.String(), in.SelectionText,
+			summary.SheetCount, summary.FormulaCount, summary.DownstreamCount,
+			summary.UnfollowedCount, summary.TerminalCount, summary.HiddenCount,
+			summary.Complete)
+		tr, err := scanTraceSummary(row)
 		if err != nil {
 			return err
 		}
 
-		for _, line := range quote.Lines {
+		for _, f := range findings {
 			if _, err := tx.ExecContext(ctx, `
-				INSERT INTO job_lines (profile_id, job_id, line_no, rate_code, description, unit,
-				                       quantity_milli, billed_quantity_milli, unit_rate_paise, amount_paise,
-				                       minimum_applied, rounded_up_to_step, clamped_at_maximum)
-				VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-				profileID, saved.ID, line.LineNo, line.RateCode, line.Description, line.Unit,
-				line.QuantityMilli, line.BilledQuantityMilli, line.UnitRatePaise, line.AmountPaise,
-				line.MinimumApplied, line.RoundedUpToStep, line.ClampedAtMaximum); err != nil {
+				INSERT INTO trace_finding (profile_id, trace_id, finding_no, kind, construct_code,
+				                           sheet_name, cell_ref, depth, hidden, detail, evidence,
+				                           part, tier, construct_title, leaves_open, guidance)
+				VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+				profileID, tr.ID, f.FindingNo, string(f.Kind), f.ConstructCode,
+				f.SheetName, f.CellRef, f.Depth, f.Hidden, f.Detail, f.Evidence,
+				f.Part, int64(f.Tier), f.ConstructTitle, f.LeavesOpen, f.Guidance); err != nil {
 				return err
 			}
-			saved.Lines = append(saved.Lines, domain.JobLine{
-				LineNo: line.LineNo, RateCode: line.RateCode, Description: line.Description,
-				Unit: line.Unit, QuantityMilli: line.QuantityMilli,
-				BilledQuantityMilli: line.BilledQuantityMilli, UnitRatePaise: line.UnitRatePaise,
-				AmountPaise: line.AmountPaise, MinimumApplied: line.MinimumApplied,
-				RoundedUpToStep: line.RoundedUpToStep, ClampedAtMaximum: line.ClampedAtMaximum,
-			})
+			tr.Findings = append(tr.Findings, f)
 		}
 
-		job = saved
+		tr.Workbook = in.Workbook
+		saved = tr
 		return nil
 	})
 	if err != nil {
 		if isUniqueViolation(err) {
-			return domain.Job{}, fmt.Errorf("create job %q: %w", in.Reference, domain.ErrDuplicate)
+			return domain.Trace{}, fmt.Errorf("save trace %q: %w", in.Reference, domain.ErrDuplicate)
 		}
-		return domain.Job{}, fmt.Errorf("create job: %w", err)
+		return domain.Trace{}, fmt.Errorf("save trace: %w", err)
 	}
-	return job, nil
+	return saved, nil
 }
 
 // withTx runs fn inside one transaction and rolls back on any error or panic.
@@ -515,26 +548,37 @@ func withTx(ctx context.Context, db *sql.DB, fn func(*sql.Tx) error) (err error)
 
 // rowScanner is satisfied by both *sql.Row and *sql.Rows, so one scan helper
 // serves the single-row and the many-row queries.
+
+// rowScanner is satisfied by both *sql.Row and *sql.Rows, so one scan helper
+// serves the single-row and the many-row queries.
 type rowScanner interface {
 	Scan(dest ...any) error
 }
 
-func scanRate(row rowScanner) (domain.Rate, error) {
+func scanConstruct(row rowScanner) (domain.Construct, error) {
 	var (
-		r         domain.Rate
-		source    string
-		updatedAt string
+		c           domain.Construct
+		disposition string
+		tier        int64
+		source      string
+		updatedAt   string
 	)
-	err := row.Scan(&r.ID, &r.Code, &r.Label, &r.Unit, &r.RatePaise, &r.MinQtyMilli,
-		&r.StepQtyMilli, &r.MaxQtyMilli, &r.Active, &source, &updatedAt)
+	err := row.Scan(&c.ID, &c.Code, &c.Title, &disposition, &tier, &c.LeavesOpen,
+		&c.Guidance, &c.Active, &source, &updatedAt)
 	if err != nil {
-		return domain.Rate{}, err
+		return domain.Construct{}, err
 	}
-	r.Source = domain.Source(source)
-	if r.UpdatedAt, err = parseTimestamp(updatedAt); err != nil {
-		return domain.Rate{}, err
+	// A tier or a disposition outside the scale this app defines is carried
+	// through as it stands rather than clamped or corrected. The interface
+	// renders it as "outside the four-way scale", which is true; clamping it
+	// would present somebody's typo as a judgement this app made.
+	c.Disposition = domain.Disposition(disposition)
+	c.Tier = domain.Tier(tier)
+	c.Source = domain.Source(source)
+	if c.UpdatedAt, err = parseTimestamp(updatedAt); err != nil {
+		return domain.Construct{}, err
 	}
-	return r, nil
+	return c, nil
 }
 
 func scanSetting(row rowScanner) (domain.Setting, error) {
@@ -554,34 +598,27 @@ func scanSetting(row rowScanner) (domain.Setting, error) {
 	return st, nil
 }
 
-func scanJob(row rowScanner) (domain.Job, error) {
+func scanTraceSummary(row rowScanner) (domain.Trace, error) {
 	var (
-		j                   domain.Job
-		source              string
-		jobDate, validUntil string
-		createdAt           string
+		tr       domain.Trace
+		tracedOn string
+		source   string
 	)
-	err := row.Scan(&j.ID, &j.Reference, &j.Title, &j.Customer, &jobDate, &validUntil, &j.Notes,
-		&j.SubtotalPaise, &j.MinimumChargePaise, &j.MinimumApplied, &j.TotalPaise,
-		&source, &createdAt)
+	err := row.Scan(&tr.ID, &tr.Reference, &tr.Title, &tr.WorkbookName, &tracedOn,
+		&tr.SelectionText, &tr.SheetCount, &tr.FormulaCount, &tr.DownstreamCount,
+		&tr.UnfollowedCount, &tr.TerminalCount, &tr.HiddenCount, &tr.Complete, &source)
 	if err != nil {
-		return domain.Job{}, err
+		return domain.Trace{}, err
 	}
-	j.Source = domain.Source(source)
+	tr.Provenance = domain.Source(source)
 	// The column is TEXT with a GLOB shape check, so a stored date is parsed
 	// back through the same strict parser the API boundary uses. A date that
-	// does not parse is an error, not a zero date: a job dated 0001-01-01
+	// does not parse is an error, not a zero date: a trace dated 0001-01-01
 	// because the text was unreadable is a wrong figure shown as a fact.
-	if j.JobDate, err = domain.ParseDate(jobDate); err != nil {
-		return domain.Job{}, fmt.Errorf("stored job_date: %w", err)
+	if tr.TracedOn, err = domain.ParseDate(tracedOn); err != nil {
+		return domain.Trace{}, fmt.Errorf("stored traced_on: %w", err)
 	}
-	if j.ValidUntil, err = domain.ParseDate(validUntil); err != nil {
-		return domain.Job{}, fmt.Errorf("stored valid_until: %w", err)
-	}
-	if j.CreatedAt, err = parseTimestamp(createdAt); err != nil {
-		return domain.Job{}, err
-	}
-	return j, nil
+	return tr, nil
 }
 
 // wrapNotFound turns "no rows" into the domain's not-found sentinel. A row that

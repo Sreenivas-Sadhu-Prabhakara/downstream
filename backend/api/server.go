@@ -14,7 +14,12 @@ import (
 
 // maxRequestBytes caps a request body. A client that sends more gets a 400
 // rather than a server that reads until it runs out of memory.
-const maxRequestBytes = 1 << 20
+//
+// It is comfortably larger than the workbook limit in backend/domain, because a
+// request carrying a whole workbook carries it base64-encoded — a third larger
+// again — inside a JSON string. A cap below that would refuse a workbook this
+// app says it reads, which is a limit a reader was told the wrong number for.
+const maxRequestBytes = 12 << 20
 
 // Server holds the HTTP handlers. It knows the store only through the interface
 // the domain declared.
@@ -53,16 +58,16 @@ func NewServer(store domain.Store, opts ...Option) http.Handler {
 
 	api := http.NewServeMux()
 	api.HandleFunc("GET /api/health", s.handleHealth)
-	api.HandleFunc("GET /api/rates", s.handleListRates)
-	api.HandleFunc("GET /api/rates/{code}", s.handleGetRate)
-	api.HandleFunc("PUT /api/rates/{code}", s.handleUpdateRate)
-	api.HandleFunc("PUT /api/rates/{code}/active", s.handleSetRateActive)
+	api.HandleFunc("GET /api/constructs", s.handleListConstructs)
+	api.HandleFunc("GET /api/constructs/{code}", s.handleGetConstruct)
+	api.HandleFunc("PUT /api/constructs/{code}", s.handleUpdateConstruct)
+	api.HandleFunc("PUT /api/constructs/{code}/active", s.handleSetConstructActive)
 	api.HandleFunc("GET /api/settings", s.handleListSettings)
 	api.HandleFunc("PUT /api/settings/{key}", s.handleUpdateSetting)
-	api.HandleFunc("POST /api/quotes/estimate", s.handleEstimate)
-	api.HandleFunc("GET /api/jobs", s.handleListJobs)
-	api.HandleFunc("POST /api/jobs", s.handleCreateJob)
-	api.HandleFunc("GET /api/jobs/{id}", s.handleGetJob)
+	api.HandleFunc("POST /api/traces/preview", s.handleTracePreview)
+	api.HandleFunc("GET /api/traces", s.handleListTraces)
+	api.HandleFunc("POST /api/traces", s.handleCreateTrace)
+	api.HandleFunc("GET /api/traces/{id}", s.handleGetTrace)
 
 	// Everything under /api/ is answered in JSON, including the two failures
 	// net/http answers in plain text: an unknown path and a method that is not
