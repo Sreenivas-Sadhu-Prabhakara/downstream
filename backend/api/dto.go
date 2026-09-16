@@ -111,7 +111,7 @@ type findingDTO struct {
 	// Hidden is true for a construct that was not followed on a cell which is
 	// NOT in the answer, so it could be hiding a chain. It is the one field that
 	// tells a reader which warnings to act on.
-	Hidden bool `json:"hidden"`
+	Hidden bool   `json:"hidden"`
 	Detail string `json:"detail"`
 	// Evidence is the literal text from the file the finding was read out of.
 	Evidence       string `json:"evidence"`
@@ -209,7 +209,7 @@ func traceToDTO(tr domain.Trace) traceDTO {
 	return traceDTO{
 		ID: tr.ID, Reference: tr.Reference, Title: tr.Title,
 		WorkbookName: tr.WorkbookName, TracedOn: tr.TracedOn.String(),
-		Selection: tr.SelectionText,
+		Selection:  tr.SelectionText,
 		SheetCount: tr.SheetCount, FormulaCount: tr.FormulaCount,
 		DownstreamCount: tr.DownstreamCount, UnfollowedCount: tr.UnfollowedCount,
 		TerminalCount: tr.TerminalCount, HiddenCount: tr.HiddenCount,

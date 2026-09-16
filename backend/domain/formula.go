@@ -158,7 +158,7 @@ func skipQuotedString(s string, i int) int {
 	return len(s)
 }
 
-// readQuotedName reads a '...' sheet name, in which '' is one apostrophe, and
+// readQuotedName reads a '...' sheet name, in which ” is one apostrophe, and
 // returns the name, the index after the closing quote, and whether it closed.
 func readQuotedName(s string, i int) (string, int, bool) {
 	var b strings.Builder
