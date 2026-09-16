@@ -7,6 +7,10 @@
 //	downstream book.xlsx               list what it would not be able to follow
 //	downstream                         serve the interface on localhost
 //
+// By default each finding is followed by its evidence and by the corpus row's
+// own words. With --brief each finding is exactly one line, evidence included,
+// which is the shape a build log or an editor wants.
+//
 // Both read the corpus out of the database, so a construct somebody has switched
 // off or re-graded in the interface governs the command line from the next run
 // on.
@@ -93,6 +97,7 @@ func run() int {
 		addr     = flag.String("addr", "127.0.0.1:8080", "address to listen on; localhost by default")
 		dbPath   = flag.String("db", defaultDBPath(), "path to the SQLite database file; it is created if it does not exist")
 		seedMode = flag.String("seed", string(store.SeedNone), "which seeds to apply: none or demo")
+		brief    = flag.Bool("brief", false, "print exactly one line per finding, evidence included, instead of the corpus wording under each")
 	)
 	flag.Usage = usage
 	flag.Parse()
@@ -123,7 +128,8 @@ func run() int {
 	// A workbook named on the command line puts this in tracing mode. No
 	// arguments, and it serves.
 	if args := flag.Args(); len(args) > 0 {
-		code, err := traceFile(ctx, db, os.Stdout, args[0], args[1:])
+		code, err := traceFile(ctx, db, os.Stdout, args[0], args[1:],
+			domain.TextOptions{Verbose: !*brief})
 		if err != nil {
 			slog.Error("trace", "err", err)
 			return exitError
@@ -154,6 +160,9 @@ Three things are printed, in this order: the constructs this app would not
 follow, the formulas downstream of your cells, and the charts, pivot sources,
 print areas, workbook names, validation rules, conditional formats and tables
 that sit at the end of the chain. The first comes first on purpose.
+
+Each finding is printed with its evidence and the corpus row's wording beneath
+it. With --brief each finding is exactly one line instead, evidence included.
 
 Exit status: %d when the answer is complete, %d when something could be hiding
 part of it, %d when the job could not be done at all.
@@ -207,7 +216,7 @@ func open(ctx context.Context, dbPath string, mode store.SeedMode) (*store.SQLit
 // the report. Nothing is saved: a trace from the command line is a question, not
 // a record. The exit status is the answer to "is this whole", which is what a
 // script downstream of this wants to branch on.
-func traceFile(ctx context.Context, db *store.SQLite, out io.Writer, filename string, selections []string) (int, error) {
+func traceFile(ctx context.Context, db *store.SQLite, out io.Writer, filename string, selections []string, opt domain.TextOptions) (int, error) {
 	rows, err := db.ListConstructs(ctx, domain.DefaultProfileID, true)
 	if err != nil {
 		return exitError, err
@@ -251,7 +260,7 @@ func traceFile(ctx context.Context, db *store.SQLite, out io.Writer, filename st
 	rep := domain.TraceDownstream(graph, sel, corpus, settings)
 	rep.WorkbookName = filepath.Base(filename)
 	text := domain.NewTextReport(rep, graph, corpus)
-	if _, err := io.WriteString(out, text.Text(domain.TextOptions{Verbose: true})); err != nil {
+	if _, err := io.WriteString(out, text.Text(opt)); err != nil {
 		return exitError, err
 	}
 

@@ -205,8 +205,10 @@ sample-model.xlsx: 13 downstream over 3 sheet(s) and 21 formula(s); 8 end point(
     part you can check against your own file.</dd>
 
     <dt>Can I use it in a build?</dt>
-    <dd>Yes. Name the workbook and the cells on the command line and it prints
-    one line per finding, then exits 0 when the answer is complete and 1 when
+    <dd>Yes. Name the workbook and the cells on the command line. Every finding
+    is printed with its evidence and the construct book's wording beneath it, or,
+    with <code>--brief</code>, as exactly one line per finding with the evidence
+    folded into it. Either way it exits 0 when the answer is complete and 1 when
     something could be hiding part of it.</dd>
   </dl>
 
@@ -279,7 +281,7 @@ sample-model.xlsx: 13 downstream over 3 sheet(s) and 21 formula(s); 8 end point(
     {
       "@type": "Question",
       "name": "Can I use it in a build?",
-      "acceptedAnswer": { "@type": "Answer", "text": "Yes. Name the workbook and the cells on the command line and it prints one line per finding, then exits 0 when the answer is complete and 1 when something could be hiding part of it." }
+      "acceptedAnswer": { "@type": "Answer", "text": "Yes. Name the workbook and the cells on the command line. Every finding is printed with its evidence and the construct book's wording beneath it, or, with --brief, as exactly one line per finding with the evidence folded into it. Either way it exits 0 when the answer is complete and 1 when something could be hiding part of it." }
     }
   ]
 }

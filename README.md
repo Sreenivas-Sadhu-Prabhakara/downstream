@@ -47,6 +47,11 @@ of it, and `2` when it could not do the job at all. That is the thing worth
 branching on in a script: a chain with a thousand cells in it is a fine answer,
 and a chain with one construct this program could not follow is not.
 
+Every finding is printed with its evidence and the construct book's wording under
+it, as above. `--brief` prints exactly one line per finding instead, with the
+evidence folded into the line, which is the shape a build log or an editor
+already understands.
+
 Name a workbook and nothing else, and it lists only what it would not be able to
 follow — which is the quickest way to find out how much of a strange workbook is
 readable:
