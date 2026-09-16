@@ -3,264 +3,435 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>How a job quote is worked out</title>
-<meta name="description" content="Every formula the job-pricing tool uses, with a worked example you can follow on paper.">
+<title>downstream, explained — how a spreadsheet is read to find what a change moves</title>
+<meta name="description" content="How downstream reads an .xlsx file, how it works out what is downstream of the cells you name, which constructs it will not follow and why, and what every finding leaves undecided. Written out in full, with a worked example you can follow cell by cell.">
 <style>
   :root{
-    --bg:#f7f7f4; --card:#ffffff; --ink:#16201b; --muted:#54635b;
-    --line:#e0e5e1; --accent:#eef3ee; --mark:#8a5b00;
+    --bg:#f4f6f5; --card:#ffffff; --ink:#13201f; --muted:#4f6360;
+    --brand:#0e5c55; --line:#d7e0de; --code:#eef2f1; --gutter:#5b6b68;
+    --flag:#8c1d1d;
   }
   @media (prefers-color-scheme:dark){
-    :root{ --bg:#101513; --card:#171e1a; --ink:#e7eee9; --muted:#9aaca2;
-           --line:#253029; --accent:#182320; --mark:#e0b25a; }
+    :root{ --bg:#101614; --card:#19211f; --ink:#e9f1ee; --muted:#a6b6b2;
+           --brand:#6fc7ba; --line:#2a3634; --code:#0d1312; --gutter:#9fb0ac;
+           --flag:#f2a0a0; }
   }
   *{box-sizing:border-box}
   html,body{margin:0}
   body{background:var(--bg); color:var(--ink);
-       font:17px/1.6 Georgia,"Iowan Old Style","Times New Roman",serif;
+       font:16px/1.65 ui-sans-serif,system-ui,-apple-system,"Segoe UI",Roboto,sans-serif;
        font-variant-numeric:tabular-nums}
-  main{max-width:46rem; margin:0 auto; padding:0 1.2rem 5rem}
-  header{padding:3.5rem 0 1.5rem; border-bottom:1px solid var(--line)}
-  h1{font-size:2.1rem; line-height:1.2; margin:0 0 .4rem}
-  h2{font-size:1.35rem; margin:2.6rem 0 .6rem}
-  h3{font-size:1.05rem; margin:1.6rem 0 .4rem;
-     font-family:ui-sans-serif,system-ui,-apple-system,"Segoe UI",Roboto,sans-serif}
-  p,li{margin:.7rem 0}
-  .lede{color:var(--muted); font-size:1.12rem}
-  .card{background:var(--card); border:1px solid var(--line); border-radius:.6rem;
-        padding:1rem 1.2rem; margin:1.2rem 0}
-  table{border-collapse:collapse; margin:1rem 0; font-size:.95rem}
-  th,td{border-bottom:1px solid var(--line); padding:.45rem .7rem; text-align:left;
-        vertical-align:top}
-  th{font-family:ui-sans-serif,system-ui,-apple-system,"Segoe UI",Roboto,sans-serif;
-     font-size:.8rem; letter-spacing:.04em; text-transform:uppercase; color:var(--muted)}
+  .wrap{max-width:52rem; margin:0 auto; padding:0 1.25rem 5rem}
+  header{padding:3.5rem 0 1rem}
+  h1{font-size:2.2rem; line-height:1.15; letter-spacing:-.02em; margin:.2em 0 .3em}
+  h2{font-size:1.4rem; margin:2.8rem 0 .5rem; border-top:1px solid var(--line); padding-top:1.6rem}
+  h3{font-size:1.05rem; margin:1.6rem 0 .3rem}
+  .lede{color:var(--muted); font-size:1.1rem}
+  section{margin:0}
+  pre{background:var(--code); border:1px solid var(--line); border-radius:.6rem;
+      padding:.9rem 1rem; overflow-x:auto;
+      font-family:ui-monospace,"SF Mono",Menlo,Consolas,monospace; font-size:.85rem; line-height:1.55}
+  pre .g{color:var(--gutter)}
+  code{background:var(--code); padding:.1rem .35rem; border-radius:.25rem;
+       font-family:ui-monospace,"SF Mono",Menlo,Consolas,monospace; font-size:.9em}
+  table{border-collapse:collapse; width:49.5rem; max-width:49.5rem; font-size:.95rem; margin:.8rem 0}
+  th,td{border-bottom:1px solid var(--line); padding:.45rem .5rem; text-align:left; vertical-align:top}
   td.n,th.n{text-align:right; white-space:nowrap}
-  code,.f{font-family:ui-monospace,"SF Mono",Menlo,Consolas,monospace; font-size:.92em}
-  .f{background:var(--accent); padding:.12rem .35rem; border-radius:.25rem}
-  .formula{background:var(--accent); border-left:.2rem solid var(--line);
-           padding:.8rem 1rem; margin:.9rem 0; overflow-x:auto}
-  .tag{font-family:ui-sans-serif,system-ui,-apple-system,"Segoe UI",Roboto,sans-serif;
-       font-size:.72rem; letter-spacing:.03em; text-transform:uppercase;
-       color:var(--mark); white-space:nowrap}
-  footer{margin-top:3rem; padding-top:1.2rem; border-top:1px solid var(--line);
-         color:var(--muted); font-size:.92rem}
-  ul{padding-left:1.2rem}
+  blockquote{margin:.6rem 0; padding:.5rem .9rem; border-left:3px solid var(--brand);
+             color:var(--ink); background:var(--card)}
+  .prov{display:inline-block; font-size:.72rem; font-weight:700; letter-spacing:.04em;
+        text-transform:uppercase; border:1px solid currentColor; border-radius:999px;
+        padding:.05rem .45rem; vertical-align:.08em}
+  [data-prov]{font-weight:600}
+  .flag{color:var(--flag); font-weight:700}
+  ul{padding-left:1.15rem}
+  li{margin:.45rem 0}
+  a{color:var(--brand)}
+  footer{color:var(--muted); font-size:.88rem; padding:2.5rem 0 0;
+         border-top:1px solid var(--line); margin-top:3rem}
 </style>
 </head>
 <body>
-<main>
+<div class="wrap">
 
 <header>
-  <h1>How a job quote is worked out</h1>
-  <p class="lede">This is the whole arithmetic, written out. Nothing below is
-  hidden inside the program: if you have a pen and the rate card, you can get the
-  same number the screen gets.</p>
+  <h1>downstream, explained</h1>
+  <p class="lede">What it reads, how it works out which cells move when you
+  change one, which constructs it refuses to follow and why, and what every
+  finding leaves you not knowing. Written out in full so you can check it
+  against your own file.</p>
 </header>
 
+<!-- 1. the problem, in the vocabulary of the people who have it -------------->
 <section data-section="problem">
-  <h2>The problem</h2>
+<h2>The problem</h2>
 
-  <p>A customer stands at the counter and asks what the wall unit will cost. You
-  know the job: three sheets of board, about four and a half hours on it, and the
-  visible edges finished. You work it out on the back of a card while they wait.</p>
+<p>You are about to change one cell in a model somebody built four years ago.
+You click Trace Dependents. An arrow appears. You follow it, click again, get
+another arrow, and after twenty clicks you have a picture of part of the answer
+and no idea how much of it is missing.</p>
 
-  <p>The next week the same customer comes back for a second, identical unit, and
-  the number you give them is different. Not because anything changed, but because
-  the first time you counted four hours and the second time five, and because the
-  edging was eighteen feet both times but you only charged for it once.</p>
+<p>Then there are the things that read the cell without being formulas. A chart
+is drawing its series from a range that covers it. A pivot table was built over
+it. It is inside the print area of the sheet somebody sends to the board every
+month. A workbook name points at it. This program names all of those, and says
+where in the file it read each one.</p>
 
-  <p>The arithmetic is not hard. Doing the same arithmetic the same way, twice,
-  with somebody waiting, is hard. That is the whole of what this tool does.</p>
+<p>Nothing on this page is a claim about what any other tool finds. That would be
+a claim this program cannot test, and it is not made. What is claimed here is
+what this program prints — and the list of everything it gave up on is part of
+what it prints, so you can check the claim against your own file rather than
+taking it.</p>
 
-  <div class="card">
-    <h3>The wall unit, priced</h3>
-    <table>
-      <tr>
-        <th>Line</th><th>Quantity</th><th class="n">Unit rate</th><th class="n">Amount</th>
-      </tr>
-      <tr>
-        <td>Sheet material</td>
-        <td><span data-prov="own">3.000 sheet</span></td>
-        <td class="n"><span data-prov="default" data-repro="rate:material_sheet:rate">&#8377;1,200.00</span></td>
-        <td class="n"><span data-prov="default" data-repro="job:DEMO-0001:line1:amount">&#8377;3,600.00</span></td>
-      </tr>
-      <tr>
-        <td>Labour, per hour</td>
-        <td><span data-prov="own">4.500 hour</span></td>
-        <td class="n"><span data-prov="default" data-repro="rate:labour_hour:rate">&#8377;250.00</span></td>
-        <td class="n"><span data-prov="default" data-repro="job:DEMO-0001:line2:amount">&#8377;1,125.00</span></td>
-      </tr>
-      <tr>
-        <td>Edge finishing, per running foot</td>
-        <td><span data-prov="own">18.000 running ft</span></td>
-        <td class="n"><span data-prov="default" data-repro="rate:edge_finish_ft:rate">&#8377;40.00</span></td>
-        <td class="n"><span data-prov="default" data-repro="job:DEMO-0001:line3:amount">&#8377;720.00</span></td>
-      </tr>
-      <tr>
-        <td colspan="3"><b>Total</b></td>
-        <td class="n"><b><span data-prov="default" data-repro="job:DEMO-0001:total">&#8377;5,445.00</span></b></td>
-      </tr>
-    </table>
-    <p class="lede">The quantities are yours. The three unit rates are the
-    placeholders the tool ships with, and you are meant to replace them with your
-    own before you quote anybody.</p>
-  </div>
+<p>And there are the places a trace simply stops. A formula that builds its
+reference with <code>INDIRECT</code> has no reference in the file to follow. A
+column filled down stores its formula once, on the first cell, and the others
+carry nothing but a group number — so a reader that goes by stored text finds one
+cell of the group and quietly misses the rest.</p>
+
+<p>Here is the sample workbook this page works through. It has
+<span data-repro="trace:DEMO-0001:sheets" data-prov="own">3</span> sheets and
+<span data-repro="trace:DEMO-0001:formulas" data-prov="own">21</span> formula
+cells, and every one of the awkward constructs above is in it on purpose:</p>
+
+<pre><span class="g">Inputs</span>
+  C4   100                      <span class="g">← the cell we are about to change</span>
+  D4   =C4*2
+  D5   =D4+1
+  E4   =$C$4*2                  <span class="g">← the master of a shared group, E4:E7</span>
+  E5   <span class="g">(no formula text: the file stores only the group number)</span>
+  E6   <span class="g">(the same)</span>
+  E7   <span class="g">(the same)</span>
+  F4   =INDIRECT("Inputs!C"&amp;4)
+  G4   =OFFSET($C$4,0,0)
+  R4   =BaseInput+1             <span class="g">← a workbook name standing for Inputs!$C$4</span>
+<span class="g">Model</span>
+  A2   =Inputs!C4+Inputs!D4
+  A3   =SUM(Inputs!C:C)
+  A4   =A2*2
+  A5   =IF(Inputs!C4&lt;100,1,0)
+<span class="g">Summary</span>
+  B2   =Model!A2*3</pre>
+
+<p>Change <code>Inputs!C4</code> and this is what moves. The list below is the
+whole of it, and — this is the part that matters — so is the list of places the
+program gave up.</p>
 </section>
 
+<!-- 2. how the answer is worked out, in full ---------------------------------->
 <section data-section="math">
-  <h2>The math, in full</h2>
+<h2>How the answer is worked out, in full</h2>
 
-  <p>Five steps, in this order. Nothing else happens.</p>
+<p>There is no arithmetic to check on paper here. What there is instead is a
+chain of five steps, and every line of a report is the output of one of them.
+You can follow the chain by hand on the workbook above.</p>
 
-  <h3>1. The billed quantity</h3>
+<h3>Step 1 — read the file, not the spreadsheet</h3>
+<p>An <code>.xlsx</code> file is a ZIP archive of XML parts. The program opens
+it, reads the sheet order out of <code>xl/workbook.xml</code>, and walks each
+worksheet part once, collecting every cell that carries a formula. It never
+opens the workbook in a spreadsheet application and never recalculates anything:
+what it reports is what is stored.</p>
 
-  <p>Each rate on your card carries three limits: the smallest quantity it is ever
-  billed at, the step it is billed in, and the largest quantity one line of it can
-  carry. What you type is turned into what you bill like this:</p>
+<h3>Step 2 — put back the formulas the file does not store</h3>
+<p>A column filled down is stored as a <em>shared group</em>: the formula text
+sits on one cell, and every other cell of the group carries the group's number
+and no text at all. In the sample that group is <code>E4:E7</code>. The text is
+on <code>E4</code>; <code>E5</code>, <code>E6</code> and <code>E7</code> store
+nothing.</p>
+<p>The program derives the missing formulas by taking the master's text and
+moving every reference that is not anchored by the distance between the two
+cells. Here the master reads <code>$C$4</code>, which is anchored both ways, so
+all
+<span data-prov="own">3</span> siblings derive the same reference and all
+<span data-prov="own">3</span> of them are downstream of
+<code>Inputs!C4</code>. A reader that went by stored text would have found one.
+Every finding produced this way says the formula was <em>derived</em>, because
+the file has none to quote.</p>
 
-  <div class="formula">
-<code>billed = round_up(requested, step)<br>
-if billed &lt; minimum: billed = minimum<br>
-if billed &gt; maximum: billed = maximum<br>
-if billed &#8804; 0: nothing is billable</code>
-  </div>
+<h3>Step 3 — read each formula left to right</h3>
+<p>Each formula is scanned one character at a time rather than matched against a
+pattern, because a colon inside a quoted sheet name, a bracket group inside a
+structured reference and a cell address that is also a function name all need
+the reader to know where it is. <code>LOG10</code> is a perfectly good cell
+address; it is also a function, and only position tells them apart.</p>
+<p>The scan produces two things: the rectangles the formula reads, and the
+constructs the reader will not follow. Both are kept. A formula can contribute
+to the chain and to the list of gaps at the same time —
+<code>=OFFSET($C$4,0,0)</code> reads <code>$C$4</code>, which is followed, and
+calls <code>OFFSET</code>, which is not.</p>
 
-  <p>Each rule that fires clears the flag of the rule before it, because only the
-  last rule to touch the number decided it. Whichever one decided it is named on
-  the line, so a quantity that was moved is never shown as if you had typed it.</p>
+<h3>Step 4 — walk forward, one step at a time</h3>
+<p>Every reference is a rectangle: a cell is a rectangle one cell wide, a range
+is a rectangle, and a whole column is a rectangle a million rows tall. So the
+walk asks one question over and over — do these two rectangles overlap — instead
+of expanding <code>C:C</code> into a million addresses.</p>
+<p>Step one is every formula whose rectangles overlap the cells you named. Step
+two is every formula that reads one of those, and so on until a step adds
+nothing. In the sample, step
+<span data-prov="own">1</span> is
+<span data-prov="own">10</span> cells and step
+<span data-prov="own">2</span> is
+<span data-prov="own">3</span> more.</p>
 
-  <p>Labour here is billed in steps of half an hour. Ask for
-  <span class="f" data-prov="own">2.200</span> hours and you are billed
-  <span class="f" data-repro="job:DEMO-0003:line1:billed">2.500</span>, and the
-  line says so.</p>
+<h3>Step 5 — the construct book has the last word</h3>
+<p>Every raw finding is looked up in the construct book. A code that is not in
+it, or whose row has been switched off, is dropped. A code that is in it takes
+that row's tier, its wording, what it says the construct leaves open and what
+can be done about it by hand.</p>
+<p>That last step is not a detail. It is why switching a row off stops the
+findings it explained on the very next trace, with no new version of the
+program: the book is the product, and the code only knows how to notice
+things.</p>
 
-  <h3>2. The line amount</h3>
+<h3>The worked example</h3>
+<p>Running the sample workbook through those five steps, from
+<span data-repro="trace:DEMO-0001:selection" data-prov="own">Inputs!C4</span>,
+gives three lists.</p>
 
-  <p>Quantities are carried as thousandths of a unit and money as whole paise, so
-  the multiplication is done in whole numbers and divided back down:</p>
+<p><strong>What it could not follow</strong> —
+<span data-repro="trace:DEMO-0001:unfollowed" data-prov="own">13</span> entries,
+of which
+<span data-repro="trace:DEMO-0001:hidden" data-prov="own">12</span> could be
+hiding a chain. It is printed first, before the answer, because a chain that is
+quietly incomplete is worse than no chain:</p>
 
-  <div class="formula">
-<code>amount_paise = billed_thousandths &#215; rate_paise / 1000</code>
-  </div>
+<table>
+  <tr><th>Where</th><th>Construct</th><th>Could it be hiding a chain?</th></tr>
+  <tr>
+    <td><code data-repro="trace:DEMO-0001:f3:cell">Inputs!F4</code></td>
+    <td><code data-repro="trace:DEMO-0001:f3:code">INDIRECT</code></td>
+    <td class="flag">yes — nothing else in that formula reaches the answer</td>
+  </tr>
+  <tr>
+    <td><code data-repro="trace:DEMO-0001:f4:cell">Inputs!H4</code></td>
+    <td><code data-repro="trace:DEMO-0001:f4:code">ARRAY-FORMULA</code></td>
+    <td class="flag">yes</td>
+  </tr>
+  <tr>
+    <td><code data-repro="trace:DEMO-0001:f8:cell">Inputs!M4</code></td>
+    <td><code data-repro="trace:DEMO-0001:f8:code">TABLE-REF</code></td>
+    <td class="flag">yes</td>
+  </tr>
+  <tr>
+    <td><code data-repro="trace:DEMO-0001:f13:cell">Inputs!G4</code></td>
+    <td><code data-repro="trace:DEMO-0001:f13:code">OFFSET</code></td>
+    <td>no — that cell is in the answer already, through <code>$C$4</code></td>
+  </tr>
+</table>
 
-  <p>That division truncates. Any fraction of a paisa is dropped rather than
-  rounded up, so the computed amount is never more than the exact product.</p>
+<p>The difference in the last column is computed, not guessed. A construct sitting
+on a cell the chain already reached cannot have hidden that cell; one sitting on a
+cell outside the chain can be hiding it and everything past it. Only the second
+kind is worth acting on, so the report ranks them that way.</p>
 
-  <h3>3. The subtotal</h3>
+<p><strong>What is downstream</strong> —
+<span data-repro="trace:DEMO-0001:downstream" data-prov="own">13</span> formula
+cells across all three sheets:</p>
 
-  <div class="formula"><code>subtotal = sum of the amounts of the billable lines</code></div>
+<table>
+  <tr><th class="n">Step</th><th>Cell</th><th>Why it is in the answer</th></tr>
+  <tr>
+    <td class="n"><span data-repro="trace:DEMO-0001:f14:depth" data-prov="own">1</span></td>
+    <td><code data-repro="trace:DEMO-0001:f14:cell">Inputs!D4</code></td>
+    <td data-repro="trace:DEMO-0001:f14:detail">reads Inputs!C4, which covers C4</td>
+  </tr>
+  <tr>
+    <td class="n"><span data-repro="trace:DEMO-0001:f18:depth" data-prov="own">1</span></td>
+    <td><code data-repro="trace:DEMO-0001:f18:cell">Inputs!E5</code></td>
+    <td>the shared sibling, derived from the master on <code>E4</code></td>
+  </tr>
+  <tr>
+    <td class="n"><span data-repro="trace:DEMO-0001:f22:depth" data-prov="own">1</span></td>
+    <td><code data-repro="trace:DEMO-0001:f22:cell">Model!A3</code></td>
+    <td data-repro="trace:DEMO-0001:f22:detail">reads Inputs!C:C, which covers C4</td>
+  </tr>
+  <tr>
+    <td class="n"><span data-repro="trace:DEMO-0001:f26:depth" data-prov="own">2</span></td>
+    <td><code data-repro="trace:DEMO-0001:f26:cell">Summary!B2</code></td>
+    <td data-repro="trace:DEMO-0001:f26:detail">reads Model!A2, which covers A2</td>
+  </tr>
+</table>
 
-  <p>A line with nothing billable on it contributes nothing and is not counted. If
-  no line on the job is billable, there is no subtotal and no price: the screen
-  says so instead of showing a total of zero.</p>
+<p><strong>What sits at the end of the chain</strong> —
+<span data-repro="trace:DEMO-0001:terminals" data-prov="own">8</span> end points.
+These are the things that read cells without being formulas, so no arrow ever
+points at them:</p>
 
-  <h3>4. The minimum charge</h3>
+<table>
+  <tr><th>What</th><th>Where</th><th>Read out of</th></tr>
+  <tr>
+    <td><code data-repro="trace:DEMO-0001:f27:code">CHART-SERIES</code></td>
+    <td><code data-repro="trace:DEMO-0001:f27:cell">Summary!B2:B5</code></td>
+    <td><code data-repro="trace:DEMO-0001:f27:evidence">Summary!$B$2:$B$5</code></td>
+  </tr>
+  <tr>
+    <td><code data-repro="trace:DEMO-0001:f31:code">PIVOT-SOURCE</code></td>
+    <td><code data-repro="trace:DEMO-0001:f31:cell">Model!A1:D20</code></td>
+    <td><code data-repro="trace:DEMO-0001:f31:evidence">ref="A1:D20" sheet="Model"</code></td>
+  </tr>
+  <tr>
+    <td><code data-repro="trace:DEMO-0001:f32:code">PRINT-AREA</code></td>
+    <td><code data-repro="trace:DEMO-0001:f32:cell">Summary!A1:D10</code></td>
+    <td><code data-repro="trace:DEMO-0001:f32:evidence">Summary!$A$1:$D$10</code></td>
+  </tr>
+  <tr>
+    <td><code data-repro="trace:DEMO-0001:f34:code">TABLE-RANGE</code></td>
+    <td><code data-repro="trace:DEMO-0001:f34:cell">Model!A2:B6</code></td>
+    <td><code data-repro="trace:DEMO-0001:f34:evidence">ref="A2:B6"</code></td>
+  </tr>
+</table>
 
-  <p>One setting on your card is the least you will take for turning the machine
-  on at all. It is applied to the job, never to a line:</p>
+<h3>The tier scale</h3>
+<p>Four tiers, and every one of them is about this report and nothing else. The
+scale is deliberately not "how dangerous your spreadsheet is": this program
+cannot see what a workbook is for. What it can say is exactly how much of the
+answer is missing, and why.</p>
+<table>
+  <tr><th class="n">Tier</th><th>Meaning</th></tr>
+  <tr><td class="n">1</td><td>the chain stops here, so something downstream may be missing</td></tr>
+  <tr><td class="n">2</td><td>the chain carries on, and an end point may not be named</td></tr>
+  <tr><td class="n">3</td><td>in the answer, and wider than the formula's author meant</td></tr>
+  <tr><td class="n">4</td><td>read without difficulty</td></tr>
+</table>
+<p>Tier
+<span data-repro="construct:WHOLE-COLUMN-REF:tier" data-prov="own">3</span> is
+the one people are surprised by. <code>=SUM(Inputs!C:C)</code> in the sample is
+downstream of <code>C4</code> — and of every other cell in that column,
+including the empty ones. The chain is right; it is also much wider than
+whoever wrote the formula probably had in mind, and saying so is more use than
+hiding it.</p>
 
-  <div class="formula">
-<code>total = subtotal<br>
-if subtotal &lt; minimum_job_charge: total = minimum_job_charge</code>
-  </div>
-
-  <p>An hour of labour on its own comes to
-  <span data-prov="default" data-repro="job:DEMO-0002:subtotal">&#8377;250.00</span>,
-  which is under the shipped minimum of
-  <span data-prov="default" data-repro="job:DEMO-0002:minimumCharge">&#8377;500.00</span>,
-  so the job is quoted at
-  <span data-prov="default" data-repro="job:DEMO-0002:total">&#8377;500.00</span>
-  and the quote says the minimum was what decided it.</p>
-
-  <h3>5. How long the price stands</h3>
-
-  <div class="formula"><code>valid_until = job_date + validity_days</code></div>
-
-  <p>The other whole-job setting is how many days a quoted price stays good for.
-  It is plain calendar addition.</p>
-
-  <h3>A third worked example</h3>
-
-  <p>Two and a bit hours plus one local delivery, with the half-hour step doing
-  the only adjustment:</p>
-
-  <table>
-    <tr><th>Line</th><th>Asked for</th><th>Billed</th><th class="n">Unit rate</th><th class="n">Amount</th></tr>
-    <tr>
-      <td>Labour, per hour</td><td><span data-prov="own">2.200 hour</span></td><td><span data-prov="own">2.500 hour</span></td>
-      <td class="n"><span data-prov="default">&#8377;250.00</span></td>
-      <td class="n"><span data-prov="default" data-repro="job:DEMO-0003:line1:amount">&#8377;625.00</span></td>
-    </tr>
-    <tr>
-      <td>Local delivery, per trip</td><td><span data-prov="own">1.000 trip</span></td><td><span data-prov="own">1.000 trip</span></td>
-      <td class="n"><span data-prov="default" data-repro="rate:delivery_local:rate">&#8377;300.00</span></td>
-      <td class="n"><span data-prov="default">&#8377;300.00</span></td>
-    </tr>
-    <tr>
-      <td colspan="4"><b>Total, above the minimum, so the subtotal stands</b></td>
-      <td class="n"><b><span data-prov="default" data-repro="job:DEMO-0003:total">&#8377;925.00</span></b></td>
-    </tr>
-  </table>
-
-  <p>Every figure in the three tables above is marked in the page source with the
-  name of the thing that produces it, and a script in the repository starts the
-  service against the sample data and checks each one still matches. A number in
-  this explainer that the program no longer produces is a build failure, not a
-  stale sentence.</p>
+<h3>A selection nothing reads</h3>
+<p>The second sample trace answers about
+<span data-repro="trace:DEMO-0002:selection" data-prov="own">Summary!D9</span>,
+which no formula in the workbook reads. The report says so with
+<span data-repro="trace:DEMO-0002:downstream" data-prov="own">0</span> formulas
+downstream rather than showing an empty list — and it still names the
+<span data-repro="trace:DEMO-0002:terminals" data-prov="own">1</span> end point
+that covers that cell, because a cell nothing reads can still be on a page
+somebody prints.</p>
 </section>
 
+<!-- 3. provenance, per number ------------------------------------------------>
 <section data-section="provenance">
-  <h2>Where each number comes from</h2>
+<h2>Where every number on this page comes from</h2>
 
-  <p>Every figure on this page is one of two kinds, and the page says which.</p>
+<p>Two labels, and every figure above carries exactly one of them. There is no
+third label on this page, and that is the honest thing rather than a gap.</p>
 
-  <table>
-    <tr><th>Label</th><th>Means</th></tr>
-    <tr>
-      <td><span class="tag">your own data</span></td>
-      <td>A quantity or a rate you typed. The tool has no opinion about it.</td>
-    </tr>
-    <tr>
-      <td><span class="tag">editable default, uncited</span></td>
-      <td>A figure the tool ships with. It is a round placeholder chosen to be
-      obviously a placeholder, not a researched or surveyed rate, and it is meant
-      to be replaced.</td>
-    </tr>
-  </table>
+<table>
+  <tr><th>Label</th><th>What it means</th></tr>
+  <tr>
+    <td><span class="prov">your own data</span></td>
+    <td>A number that comes out of the workbook you gave it: a cell address, a
+    count of formulas, a step number. It is true of your file and of nothing
+    else. On this page it is true of the sample workbook, which is made up.</td>
+  </tr>
+  <tr>
+    <td><span class="prov">editable default, uncited</span></td>
+    <td>A round number chosen so a trace finishes and a report stays readable,
+    drawn from nothing and presented as nothing. There are
+    <span data-prov="own">4</span> of them and they are listed below.</td>
+  </tr>
+</table>
 
-  <p>There is no third kind on this page, because nothing here is a cited figure.
-  The tool ships no researched rates and quotes no source for a price. Where a
-  figure was computed from a mixture, it takes the weaker of its parts: a total
-  built on a shipped placeholder is itself a shipped placeholder, however many of
-  your own quantities went into it. That is why every amount in the worked
-  examples is marked as a default and not as your data.</p>
+<h3>Why nothing here is labelled as a cited source</h3>
+<p>The construct book that ships with this program —
+<span data-repro="corpus:total" data-prov="own">31</span> rows, of which
+<span data-repro="corpus:active" data-prov="own">31</span> are in use — is this
+program's own description of what it does with each construct and of what each
+one leaves you not knowing. It is not quoted from a specification, it does not
+claim to be, and every screen that shows a row says so.</p>
+<p>What <em>is</em> quoted, exactly, is your own file. Every finding carries the
+literal run of characters it was read out of and names the part it came from, so
+you can search for it yourself. The end point on
+<code data-repro="trace:DEMO-0001:f34:cell">Model!A2:B6</code> above quotes
+<code data-repro="trace:DEMO-0001:f34:evidence">ref="A2:B6"</code> out of
+<code data-repro="trace:DEMO-0001:f34:part">xl/tables/table1.xml</code>, and a
+test in the suite asserts that every quoted string really is in the bytes.</p>
 
-  <p>On the rate card screen each row says whether it is still the shipped
-  default or your own figure, and the moment you change a row it becomes yours
-  permanently. A later version of the tool may improve a default you never
-  touched; it will not touch one you chose.</p>
+<h3>The four uncited defaults</h3>
+<p>These are not drawn from anything. They keep a trace finishing and a report
+readable, they can all be changed, and changing one marks it as yours for
+good.</p>
+<table>
+  <tr><th>Setting</th><th class="n">Ships at</th><th>What it does</th></tr>
+  <tr>
+    <td>Largest workbook it will read</td>
+    <td class="n"><span data-repro="setting:max_workbook_bytes:value" data-prov="default">4000000</span></td>
+    <td>A file over this is not read at all, and the report says so rather than
+    reporting a workbook with nothing in it.</td>
+  </tr>
+  <tr>
+    <td>Most formula cells it reads from one workbook</td>
+    <td class="n"><span data-repro="setting:max_formula_cells:value" data-prov="default">60000</span></td>
+    <td>Reading stops there, and the report names the cell it stopped at.</td>
+  </tr>
+  <tr>
+    <td>Most steps the trace walks forward</td>
+    <td class="n"><span data-repro="setting:max_depth:value" data-prov="default">25</span></td>
+    <td>If the chain is still growing at that step, every cell one step past it
+    is listed as a chain that was cut.</td>
+  </tr>
+  <tr>
+    <td>Most findings one report carries</td>
+    <td class="n"><span data-repro="setting:max_findings_per_report:value" data-prov="default">2000</span></td>
+    <td>A longer report is cut, and it says it was cut. A short list shown as a
+    whole one would be worse than no list.</td>
+  </tr>
+</table>
 
-  <h2>Honest limits</h2>
+<h3>What happens when a better default ships</h3>
+<p>Every row of the construct book arrives marked as shipped. Change its
+wording, change its tier, or switch it off, and that row is marked as yours,
+permanently. A later version of this program can correct a row you never
+touched, and will never overwrite one you chose. Nothing anywhere puts a row
+back under its control.</p>
+<p>A trace you have already kept is a snapshot as well: it holds the wording the
+book had on the day it was made, so editing a row changes what the next trace
+says and never what an old one said.</p>
 </section>
 
+<!-- 4. honest limits --------------------------------------------------------->
+<section>
+<h2>Honest limits</h2>
 <ul data-section="limits">
-  <li>This tool prices a job from a rate card you keep yourself, and it cannot know what a job ought to cost.</li>
-  <li>Every rate it ships with is a round placeholder, not a researched market rate, and you are expected to replace each one with your own.</li>
-  <li>It does not raise an invoice, work out tax, track payments or keep a ledger.</li>
-  <li>It holds one shop's rate card and jobs, on one machine, with no account and no second person.</li>
-  <li>Your data lives in one SQLite file on your own machine, nothing here copies it anywhere, and there is no backup.</li>
-  <li>A price it has already quoted is a snapshot, so editing a rate afterwards does not move a quote you have already given someone.</li>
-  <li>It is wrong for any trade whose price is not a quantity times a rate: anything sold by negotiation, by weight band, or against a published tariff.</li>
+<li>downstream reads an .xlsx workbook and says what reads the cells you name. It cannot tell you whether changing them is a good idea.</li>
+<li>It reads the file as it is stored. It does not open the workbook in a spreadsheet application, it recalculates nothing, and it says nothing about what any spreadsheet application will show you.</li>
+<li>It will not follow a reference that is worked out while the sheet is calculating, and it lists every one of those by cell address instead of guessing. A chain hidden behind one of them is missing from the answer.</li>
+<li>It reads one file. A link to another workbook is reported and not followed, and nothing on the other side of it can be seen from here.</li>
+<li>It answers within one workbook and says nothing about what reads those cells outside it: a script, a report, a copy somebody keeps.</li>
+<li>It changes nothing. There is no fix, no rewrite and no repair: it reads the file and tells you, and the editing is yours.</li>
+<li>Your workbooks and your kept traces live in one SQLite file on your own machine. Nothing here copies it anywhere, so copying that file is your job.</li>
 </ul>
+</section>
 
-<footer data-section="no-leak">
-  <p>This page exists to be checked against, not to sell anything. It carries no
-  tracking, no analytics and no fonts or scripts fetched from anywhere else; the
-  only thing it links to is the tool it describes. Nothing on it is a claim about
-  how many people use the tool, or how well, because there is no honest way to
-  put a number on either.</p>
+<!-- 5. no leakage ------------------------------------------------------------>
+<section data-section="no-leak">
+<h2>What this page is, and is not</h2>
+
+<p>This page is a plain HTML file. It carries no script, loads no font, fetches
+no image and makes no request of any kind when you open it, so reading it tells
+nobody that you did. It reads the same with JavaScript switched off.</p>
+
+<p>There is no analytics on it, no tracker, no embed and no cookie. It links to
+one place: the program it describes. It does not link to anything else, it is
+not part of a collection, and there is nothing else of its kind to be counted
+against.</p>
+
+<p>The program it describes is the same. It serves its own interface from one
+binary on your own machine, over localhost, and the whole construct book is
+compiled into it. There is no call home, no update check and no account. The
+workbook you point it at is read off your disk and goes nowhere.</p>
+</section>
+
+<footer>
+  downstream, explained. MIT-licensed. The sample workbook on this page is made
+  up: its sheets are called Inputs, Model and Summary and every number in it was
+  invented for this page.
 </footer>
 
-</main>
+</div>
 </body>
 </html>

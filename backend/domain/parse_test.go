@@ -468,3 +468,69 @@ func mustDate(t *testing.T, text string) Date {
 	}
 	return d
 }
+
+// Every construct the reader declines is demonstrated on a real file.
+//
+// This is the claim the whole app rests on: that it says where it gave up. A
+// claim like that is worth nothing without a workbook that makes it give up in
+// each of the ways it can, so the shipped sample carries one of each, the four
+// that only a limit or a broken file can produce have their own fixtures here,
+// and this test asserts that between them every declined row in the corpus is
+// actually reached.
+func TestEveryDeclinedConstructInTheCorpusIsProducedBySomeFixture(t *testing.T) {
+	produced := map[string]bool{}
+	note := func(g Graph) {
+		for _, d := range g.Declines {
+			produced[d.Code] = true
+		}
+	}
+
+	// The sample workbook, which carries one of each construct a formula can
+	// hold.
+	note(mustParse(t, SampleWorkbook(), testSettings()))
+
+	// A cap on how many formulas are read.
+	capped := testSettings()
+	capped.MaxFormulaCells = 3
+	note(mustParse(t, SampleWorkbook(), capped))
+
+	// A workbook whose only sheet part is missing.
+	missing := minimalParts(`<row r="1"><c r="A1"><f>B1+1</f><v>1</v></c></row>`)
+	delete(missing, "xl/worksheets/sheet1.xml")
+	note(mustParse(t, buildWorkbook(t, missing), testSettings()))
+
+	// A workbook whose contents are encrypted.
+	note(mustParse(t, buildWorkbook(t, map[string]string{
+		"EncryptionInfo": "binary", "EncryptedPackage": "binary",
+	}), testSettings()))
+
+	// And the one that only a trace can produce, because it is about how far the
+	// walk got rather than about the file.
+	shallow := testSettings()
+	shallow.MaxDepth = 1
+	g := mustParse(t, SampleWorkbook(), shallow)
+	sel, errs := ParseSelection(SampleSelection, g)
+	if !errs.OK() {
+		t.Fatalf("ParseSelection: %v", errs)
+	}
+	rep := TraceDownstream(g, sel, seedCorpus(t), shallow)
+	for _, u := range rep.Unfollowed {
+		produced[u.Code] = true
+	}
+
+	var missingCodes []string
+	for _, c := range seedConstructs(t) {
+		if c.Disposition != DispositionDeclined {
+			continue
+		}
+		if !produced[c.Code] {
+			missingCodes = append(missingCodes, c.Code)
+		}
+	}
+	if len(missingCodes) > 0 {
+		t.Fatalf("the corpus declines these constructs and no fixture in this package "+
+			"ever produces one, so nothing checks that they are reported at all: %v",
+			missingCodes)
+	}
+	t.Logf("%d declined construct(s) produced across the fixtures", len(produced))
+}

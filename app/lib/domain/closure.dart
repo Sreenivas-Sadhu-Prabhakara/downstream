@@ -582,7 +582,10 @@ Report traceDownstream(
       }
     }
   }
-  var depthReached = hops.isEmpty ? 0 : 1;
+  var depthReached = 0;
+  if (hops.isNotEmpty) {
+    depthReached = 1;
+  }
 
   var depth = 2;
   while (frontier.isNotEmpty && depth <= maxDepth) {
@@ -740,7 +743,11 @@ List<TraceFinding> _rankDeclines(
   }
   rows.sort((a, b) {
     if (a.hidden != b.hidden) {
-      return a.hidden ? -1 : 1;
+      // The ones that could be hiding a chain come first.
+      if (a.hidden) {
+        return -1;
+      }
+      return 1;
     }
     if (a.decline.sheet != b.decline.sheet) {
       return a.decline.sheet.compareTo(b.decline.sheet);

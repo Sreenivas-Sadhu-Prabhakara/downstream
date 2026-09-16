@@ -4,22 +4,24 @@
 <base href="/downstream/">
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>Job pricing — quote a job from your own rate card</title>
-<meta name="description" content="Price a custom job from a rate card you keep yourself: line quantities times your unit rates, your minimum charge, and a total you can save at the figure you quoted.">
+<title>downstream — see what a change to these cells would move</title>
+<meta name="description" content="Name a workbook and the cells you are about to change, and see everything downstream of them across every sheet: the dependent formulas, the charts, pivot sources, print areas and names that sit at the end of the chain, and an explicit list of the chains it could not follow. Offline, deterministic, no upload.">
 <meta property="og:type" content="website">
-<meta property="og:title" content="Job pricing — quote a job from your own rate card">
-<meta property="og:description" content="Price a custom job from a rate card you keep yourself. Runs on your own machine against your own database.">
+<meta property="og:title" content="downstream — see what a change to these cells would move">
+<meta property="og:description" content="Everything downstream of the cells you pick, across every sheet, with an explicit list of the chains it could not follow. Runs on your own machine, offline.">
 <meta property="og:url" content="https://sreenivas-sadhu-prabhakara.github.io/downstream/">
 <meta property="og:image" content="https://sreenivas-sadhu-prabhakara.github.io/downstream/icons/Icon-512.png">
 <link rel="icon" type="image/png" href="favicon.png">
 <style>
   :root{
-    --bg:#f7f7f4; --card:#ffffff; --ink:#16201b; --muted:#54635b;
-    --brand:#15683c; --brand-ink:#0b3a21; --line:#e0e5e1; --accent:#eef3ee;
+    --bg:#f4f6f5; --card:#ffffff; --ink:#13201f; --muted:#4f6360;
+    --brand:#0e5c55; --brand-ink:#0a4740; --line:#d7e0de; --accent:#eef2f1;
+    --flag:#8c1d1d;
   }
   @media (prefers-color-scheme:dark){
-    :root{ --bg:#101513; --card:#171e1a; --ink:#e7eee9; --muted:#9aaca2;
-           --brand:#3ea56d; --brand-ink:#bfe4cd; --line:#253029; --accent:#182320; }
+    :root{ --bg:#101614; --card:#19211f; --ink:#e9f1ee; --muted:#a6b6b2;
+           --brand:#6fc7ba; --brand-ink:#8fd8cb; --line:#2a3634; --accent:#0d1312;
+           --flag:#f2a0a0; }
   }
   *{box-sizing:border-box}
   html,body{margin:0}
@@ -33,7 +35,7 @@
   h3{font-size:1.05rem; margin:1.4rem 0 .3rem}
   .eyebrow{color:var(--brand); font-weight:700; letter-spacing:.09em;
            text-transform:uppercase; font-size:.8rem}
-  .tag{color:var(--muted); font-size:1.15rem; max-width:40rem; margin:.5rem auto 0}
+  .tag{color:var(--muted); font-size:1.15rem; max-width:44rem; margin:.5rem auto 0}
   .demo{background:var(--card); border:1px solid var(--line); border-radius:1rem;
         padding:.75rem; margin:2rem 0 .5rem}
   #flutter-app{position:relative; width:100%; height:78vh; min-height:34rem;
@@ -45,9 +47,13 @@
         border-radius:.8rem; padding:1.1rem 1.3rem}
   code{background:var(--accent); padding:.1rem .35rem; border-radius:.25rem;
        font-family:ui-monospace,"SF Mono",Menlo,Consolas,monospace; font-size:.9em}
+  pre{background:var(--accent); border:1px solid var(--line); border-radius:.6rem;
+      padding:.9rem 1rem; overflow-x:auto;
+      font-family:ui-monospace,"SF Mono",Menlo,Consolas,monospace; font-size:.85rem; line-height:1.55}
   table{border-collapse:collapse; width:100%; font-size:.95rem}
-  th,td{border-bottom:1px solid var(--line); padding:.4rem .5rem; text-align:left}
+  th,td{border-bottom:1px solid var(--line); padding:.4rem .5rem; text-align:left; vertical-align:top}
   td.n,th.n{text-align:right; white-space:nowrap}
+  .flag{color:var(--flag); font-weight:700}
   ul{padding-left:1.15rem}
   li{margin:.45rem 0}
   a{color:var(--brand)}
@@ -62,102 +68,159 @@
 <div class="wrap">
 
   <header>
-    <div class="eyebrow">Job pricing</div>
-    <h1>Quote a job from your own rate card</h1>
-    <p class="tag">Type the lines. It multiplies each quantity by your unit rate,
-    applies your minimum charge, and gives you a total you can save at the figure
-    you actually quoted.</p>
+    <div class="eyebrow">downstream</div>
+    <h1>See what a change to these cells would move</h1>
+    <p class="tag">Name a workbook and the cells you are about to change. Get
+    the whole chain of dependent formulas across every sheet, the charts, pivot
+    sources, print areas and names that sit at the end of it — and, first, an
+    explicit list of the chains it could not follow.</p>
   </header>
 
   <div class="demo">
     <div id="flutter-app"></div>
   </div>
-  <p class="demo-note">This is the whole tool, running in your browser with
-  nothing behind it. The jobs it starts with are made up and marked SAMPLE; edits
-  you make here are thrown away when you reload, and nothing you type leaves the
-  page.</p>
+  <p class="demo-note">This is the whole interface, running in your browser with
+  nothing behind it. The workbook it opens with is made up and marked SAMPLE;
+  edits you make here are thrown away when you reload, and nothing leaves the
+  page. Opening a workbook of your own is the program's job, not this page's.</p>
 
   <div class="cols">
     <div class="card">
       <h2>What it does</h2>
       <ul>
-        <li>Keeps a rate card: a unit rate, a minimum quantity, a billing step and
-        a maximum for each thing you charge for.</li>
-        <li>Prices a job line by line, and names the rule whenever it bills a
-        different quantity from the one you asked for.</li>
-        <li>Applies one minimum charge to the job, never to a line.</li>
-        <li>Saves the quote as a snapshot, so changing a rate later does not move
-        a price you have already given someone.</li>
+        <li>Reads the file as it is stored: sheets, formulas, defined names,
+        charts, pivot sources, print areas, tables, validation rules and
+        conditional formats.</li>
+        <li>Puts back the formulas the file does not store. A filled-down column
+        keeps its text on one cell and nothing at all on the rest of the group;
+        those are derived, and every finding from one says so.</li>
+        <li>Names the things that read a cell without being formulas — the chart
+        drawing its series from that range, the pivot built over it, the page
+        somebody prints.</li>
+        <li>Says where it gave up, by cell address, with the text it read and a
+        sentence saying what that leaves undecided.</li>
       </ul>
     </div>
     <div class="card">
       <h2>What it is</h2>
-      <p>One Go program that serves this interface and a JSON API, against one
-      SQLite file it makes for you. Money is whole paise, quantities are thousandths
-      of a unit, and no figure on a quote has been through a floating-point
-      number.</p>
-      <p>Start it with <code>--seed=demo</code> and it fills itself with the same
-      made-up jobs you see above, so you can look around before typing anything
-      real.</p>
+      <p>One Go program with two ways to run it: name a workbook and some cells
+      and it prints the three answers, or start it with none and it serves a
+      JSON API on localhost. Both read the same construct book, out of one
+      SQLite file it makes for you.</p>
+      <p>The construct book is the product, and it is yours. Re-grade a row or
+      switch it off, and no later version of this program will put it back.</p>
     </div>
   </div>
 
-  <h2>A worked example</h2>
-  <p>Three sheets of board, four and a half hours of labour, eighteen running feet
-  of edge finishing, at the placeholder rates the tool ships with:</p>
+  <h2>The gaps come before the answer</h2>
+  <p>A trace that is quietly incomplete is worse than no trace. So the first
+  thing printed is not the answer — it is every construct the program refused to
+  follow, ranked by whether it could be hiding part of the answer:</p>
+  <pre>$ downstream book.xlsx 'Inputs!C4'
+book.xlsx: what is downstream of Inputs!C4
+
+--- chains this trace could not follow ---
+book.xlsx:Inputs!F4: HIDING? INDIRECT      this cell is not in the answer, so if what this
+                                           construct reads points at your selection, this cell
+                                           and everything downstream of it is missing
+        | INDIRECT(
+book.xlsx:Inputs!G4: covered OFFSET        this cell is in the answer already, through a
+                                           reference that was followed
+
+--- formulas downstream of the selection (13) ---
+book.xlsx:Inputs!E5: step 1  SHARED-SIBLING  reads Inputs!C4; the formula shown is derived
+                                             from the shared group's master at E4
+        | =$C$4*2
+
+--- what sits at the end of the chain (8) ---
+book.xlsx:Summary!B2:B5: end  CHART-SERIES   series in chart1.xml covers B2
+        | Summary!$B$2:$B$5
+
+book.xlsx: 13 downstream over 3 sheet(s) and 21 formula(s); 8 end point(s); 13 not followed
+  the answer is INCOMPLETE: 12 construct(s) not followed could be hiding a chain</pre>
+  <p>It exits 0 when the answer is complete and 1 when something could be hiding
+  part of it, which is the thing worth branching on in a build. The whole sample
+  workbook, all three lists and where every figure comes from are written out on
+  the companion page: <a href="https://sreenivas-sadhu-prabhakara.github.io/downstream-explained/">downstream, explained</a>.</p>
+
+  <h2>What it will not follow</h2>
+  <p>Each of these has a row in the construct book saying what it is, what it
+  costs the answer, what it leaves undecided and what you can do by hand.</p>
   <table>
-    <tr><th>Line</th><th>Quantity</th><th class="n">Unit rate</th><th class="n">Amount</th></tr>
-    <tr><td>Sheet material</td><td>3.000 sheet</td><td class="n">&#8377;1,200.00</td><td class="n">&#8377;3,600.00</td></tr>
-    <tr><td>Labour, per hour</td><td>4.500 hour</td><td class="n">&#8377;250.00</td><td class="n">&#8377;1,125.00</td></tr>
-    <tr><td>Edge finishing</td><td>18.000 running ft</td><td class="n">&#8377;40.00</td><td class="n">&#8377;720.00</td></tr>
-    <tr><td colspan="3"><b>Total</b></td><td class="n"><b>&#8377;5,445.00</b></td></tr>
+    <tr><th>Construct</th><th>Why it is not followed</th></tr>
+    <tr><td><code>INDIRECT</code></td><td>the reference is built from text while the sheet calculates, so it is not in the file at all</td></tr>
+    <tr><td><code>OFFSET</code></td><td>the starting cell is in the file; the row and column counts come from other cells</td></tr>
+    <tr><td><code>Table1[Column]</code></td><td>a table's block grows and shrinks, and the part a structured reference picks out is not written as an address</td></tr>
+    <tr><td><code>Sheet1:Sheet5!A1</code></td><td>the sheets covered are whichever ones sit between the two ends in today's tab order</td></tr>
+    <tr><td><code>[1]Prices!$A$1</code></td><td>the other workbook is not in this file</td></tr>
+    <tr><td><code>LET</code>, <code>LAMBDA</code></td><td>the names are bound inside the formula, and what they stand for is worked out as it runs</td></tr>
   </table>
-  <p>Those three unit rates are round placeholders, not researched market rates.
-  Every formula behind the total, and where each number comes from, is written out
-  in full on the companion page:
-  <a href="https://sreenivas-sadhu-prabhakara.github.io/downstream-explained/">how a job quote is worked out</a>.</p>
+
+  <h2>The tier scale</h2>
+  <p>Four tiers, and every one of them is about this report and nothing else.
+  None of them is a claim about how dangerous your spreadsheet is; this program
+  cannot see what a workbook is for.</p>
+  <table>
+    <tr><th class="n">Tier</th><th>Meaning</th></tr>
+    <tr><td class="n">1</td><td>the chain stops here, so something downstream may be missing</td></tr>
+    <tr><td class="n">2</td><td>the chain carries on, and an end point may not be named</td></tr>
+    <tr><td class="n">3</td><td>in the answer, and wider than the formula's author meant</td></tr>
+    <tr><td class="n">4</td><td>read without difficulty</td></tr>
+  </table>
 
   <h2 id="faq">Questions</h2>
   <dl class="faq">
-    <dt>Does it need an internet connection?</dt>
-    <dd>No. The program runs on your own machine and talks to your own database.
-    This page is the only part that is on the web, and it makes no request of its
-    own once it has loaded.</dd>
+    <dt>Does my workbook get uploaded anywhere?</dt>
+    <dd>No. The program runs on your own machine and reads the file off your own
+    disk. This page is the only part that is on the web, and it makes no request
+    of its own once it has loaded — and it cannot open a workbook at all.</dd>
 
-    <dt>Where is my data kept?</dt>
-    <dd>In one SQLite file on your own machine. Nothing here copies it anywhere,
-    and there is no backup, so copying that file is your job.</dd>
+    <dt>Why is the list of things it could not follow printed first?</dt>
+    <dd>Because it is the part that decides whether the rest can be trusted. A
+    closure that is quietly incomplete is worse than no closure, so the gaps come
+    before the answer rather than in a footnote after it.</dd>
 
-    <dt>Can two people use it at once?</dt>
-    <dd>It is built for one shop on one machine. There is no account, no login and
-    no second person.</dd>
+    <dt>What does it do about a column that was filled down?</dt>
+    <dd>It puts the formulas back. The file stores the text once, on the first
+    cell of the group, and the rest carry only a group number; the program
+    derives the others by moving every reference that is not anchored, and says
+    on every one of those findings that the formula was derived.</dd>
 
-    <dt>What happens to a quote when I change a rate?</dt>
-    <dd>Nothing. A saved job keeps the figures it was priced at, so a price you
-    have already given somebody cannot move under you.</dd>
+    <dt>Does it tell me what a spreadsheet application will show?</dt>
+    <dd>No, and it will not pretend to. It reads what is stored in the file. What
+    an application does with that file is a different question and this program
+    cannot see it.</dd>
 
-    <dt>Will an update overwrite the rates I have set?</dt>
-    <dd>No. Every rate the tool ships with is marked as a shipped default, and the
-    moment you change one it is marked as yours. A later version can improve a
-    default you never touched, and will leave alone any figure you chose.</dd>
+    <dt>Will an update overwrite the wording I have set?</dt>
+    <dd>No. Every row of the construct book arrives marked as shipped, and the
+    moment you change one it is marked as yours. A later version can correct a
+    row you never touched, and will leave alone anything you wrote.</dd>
 
-    <dt>Does it raise invoices or work out tax?</dt>
-    <dd>No. It works out what to charge, and stops there.</dd>
+    <dt>How does it compare with the other tools that do this?</dt>
+    <dd>Nothing here is a claim about what any other tool finds. That would be a
+    claim this program cannot test, and it does not make it. What it claims is
+    what it prints — including the list of everything it gave up on, which is the
+    part you can check against your own file.</dd>
+
+    <dt>Can I use it in a build?</dt>
+    <dd>Yes. Name the workbook and the cells on the command line and it prints
+    one line per finding, then exits 0 when the answer is complete and 1 when
+    something could be hiding part of it.</dd>
   </dl>
 
   <h2>Honest limits</h2>
   <ul data-section="limits">
-    <li>This tool prices a job from a rate card you keep yourself, and it cannot know what a job ought to cost.</li>
-    <li>Every rate it ships with is a round placeholder, not a researched market rate, and you are expected to replace each one with your own.</li>
-    <li>It does not raise an invoice, work out tax, track payments or keep a ledger.</li>
-    <li>It holds one shop's rate card and jobs, on one machine, with no account and no second person.</li>
-    <li>Your data lives in one SQLite file on your own machine, nothing here copies it anywhere, and there is no backup.</li>
-    <li>A price it has already quoted is a snapshot, so editing a rate afterwards does not move a quote you have already given someone.</li>
-    <li>It is wrong for any trade whose price is not a quantity times a rate: anything sold by negotiation, by weight band, or against a published tariff.</li>
+<li>downstream reads an .xlsx workbook and says what reads the cells you name. It cannot tell you whether changing them is a good idea.</li>
+<li>It reads the file as it is stored. It does not open the workbook in a spreadsheet application, it recalculates nothing, and it says nothing about what any spreadsheet application will show you.</li>
+<li>It will not follow a reference that is worked out while the sheet is calculating, and it lists every one of those by cell address instead of guessing. A chain hidden behind one of them is missing from the answer.</li>
+<li>It reads one file. A link to another workbook is reported and not followed, and nothing on the other side of it can be seen from here.</li>
+<li>It answers within one workbook and says nothing about what reads those cells outside it: a script, a report, a copy somebody keeps.</li>
+<li>It changes nothing. There is no fix, no rewrite and no repair: it reads the file and tells you, and the editing is yours.</li>
+<li>Your workbooks and your kept traces live in one SQLite file on your own machine. Nothing here copies it anywhere, so copying that file is your job.</li>
   </ul>
 
   <footer>
-    Job pricing. Free, MIT-licensed, and run by you on your own machine.
+    downstream. Free, MIT-licensed, and run by you on your own machine.
   </footer>
 
 </div>
@@ -166,13 +229,13 @@
 {
   "@context": "https://schema.org",
   "@type": "SoftwareApplication",
-  "name": "Job pricing",
-  "applicationCategory": "BusinessApplication",
+  "name": "downstream",
+  "applicationCategory": "DeveloperApplication",
   "operatingSystem": "macOS, Linux, Windows",
   "url": "https://sreenivas-sadhu-prabhakara.github.io/downstream/",
-  "description": "Price a custom job from a rate card you keep yourself: line quantities times your unit rates, your minimum charge, and a total you can save at the figure you quoted.",
+  "description": "Name a workbook and the cells you are about to change, and see everything downstream of them across every sheet, with an explicit list of the chains it could not follow.",
   "license": "https://opensource.org/licenses/MIT",
-  "offers": { "@type": "Offer", "price": "0", "priceCurrency": "INR" }
+  "offers": { "@type": "Offer", "price": "0", "priceCurrency": "USD" }
 }
 </script>
 
@@ -183,33 +246,38 @@
   "mainEntity": [
     {
       "@type": "Question",
-      "name": "Does it need an internet connection?",
-      "acceptedAnswer": { "@type": "Answer", "text": "No. The program runs on your own machine and talks to your own database. This page is the only part that is on the web, and it makes no request of its own once it has loaded." }
+      "name": "Does my workbook get uploaded anywhere?",
+      "acceptedAnswer": { "@type": "Answer", "text": "No. The program runs on your own machine and reads the file off your own disk. This page is the only part that is on the web, and it makes no request of its own once it has loaded, and it cannot open a workbook at all." }
     },
     {
       "@type": "Question",
-      "name": "Where is my data kept?",
-      "acceptedAnswer": { "@type": "Answer", "text": "In one SQLite file on your own machine. Nothing here copies it anywhere, and there is no backup, so copying that file is your job." }
+      "name": "Why is the list of things it could not follow printed first?",
+      "acceptedAnswer": { "@type": "Answer", "text": "Because it is the part that decides whether the rest can be trusted. A closure that is quietly incomplete is worse than no closure, so the gaps come before the answer rather than in a footnote after it." }
     },
     {
       "@type": "Question",
-      "name": "Can two people use it at once?",
-      "acceptedAnswer": { "@type": "Answer", "text": "It is built for one shop on one machine. There is no account, no login and no second person." }
+      "name": "What does it do about a column that was filled down?",
+      "acceptedAnswer": { "@type": "Answer", "text": "It puts the formulas back. The file stores the text once, on the first cell of the group, and the rest carry only a group number; the program derives the others by moving every reference that is not anchored, and says on every one of those findings that the formula was derived." }
     },
     {
       "@type": "Question",
-      "name": "What happens to a quote when I change a rate?",
-      "acceptedAnswer": { "@type": "Answer", "text": "Nothing. A saved job keeps the figures it was priced at, so a price you have already given somebody cannot move under you." }
+      "name": "Does it tell me what a spreadsheet application will show?",
+      "acceptedAnswer": { "@type": "Answer", "text": "No, and it will not pretend to. It reads what is stored in the file. What an application does with that file is a different question and this program cannot see it." }
     },
     {
       "@type": "Question",
-      "name": "Will an update overwrite the rates I have set?",
-      "acceptedAnswer": { "@type": "Answer", "text": "No. Every rate the tool ships with is marked as a shipped default, and the moment you change one it is marked as yours. A later version can improve a default you never touched, and will leave alone any figure you chose." }
+      "name": "Will an update overwrite the wording I have set?",
+      "acceptedAnswer": { "@type": "Answer", "text": "No. Every row of the construct book arrives marked as shipped, and the moment you change one it is marked as yours. A later version can correct a row you never touched, and will leave alone anything you wrote." }
     },
     {
       "@type": "Question",
-      "name": "Does it raise invoices or work out tax?",
-      "acceptedAnswer": { "@type": "Answer", "text": "No. It works out what to charge, and stops there." }
+      "name": "How does it compare with the other tools that do this?",
+      "acceptedAnswer": { "@type": "Answer", "text": "Nothing here is a claim about what any other tool finds. That would be a claim this program cannot test, and it does not make it. What it claims is what it prints, including the list of everything it gave up on, which is the part you can check against your own file." }
+    },
+    {
+      "@type": "Question",
+      "name": "Can I use it in a build?",
+      "acceptedAnswer": { "@type": "Answer", "text": "Yes. Name the workbook and the cells on the command line and it prints one line per finding, then exits 0 when the answer is complete and 1 when something could be hiding part of it." }
     }
   ]
 }
@@ -227,7 +295,11 @@
   // load and show nothing but the text.
   window.addEventListener('load', function () {
     window._flutter.loader.load({
-      config: { hostElement: document.querySelector('#flutter-app') }
+      config: {
+        hostElement: document.querySelector('#flutter-app'),
+        canvasKitBaseUrl: "canvaskit/",
+        fontFallbackBaseUrl: "fonts/"
+      }
     });
   });
 </script>
